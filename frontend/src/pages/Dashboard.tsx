@@ -174,6 +174,8 @@ const Dashboard: React.FC = () => {
   const [activityLoading, setActivityLoading] = useState(false);
 
   useEffect(() => {
+    // Clear any stale error from previous session on mount
+    clearError();
     // On mount: only auto-load if the user previously searched a city.
     // Never auto-load a default city — prevents cold-start API calls
     // that trigger Nominatim 429s on the deployed site.
