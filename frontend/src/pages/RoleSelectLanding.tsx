@@ -357,15 +357,6 @@ export default function RoleSelectLanding() {
       delay: 0.1,
     },
     {
-      icon: <FiTrash2 size={22} />,
-      img: '/illustrations/04_garbage_truck_illustration.png',
-      title: 'Garbage Management',
-      description: 'Track garbage collection schedules and manage waste efficiently.',
-      color: 'text-purple-400',
-      to: '/login?role=admin',
-      delay: 0.15,
-    },
-    {
       icon: <FiPhone size={22} />,
       img: '/illustrations/05_municipality_illustration.png',
       title: 'Municipality Contact',
