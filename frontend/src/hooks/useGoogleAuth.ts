@@ -26,7 +26,8 @@ import type { CredentialResponse } from '@react-oauth/google'
 // so AuthContext re-hydrates from storage on the next render.
 import { useAuth } from '../contexts/AuthContext'
 
-const API_BASE = '/api'
+const _raw = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/+$/, '') || ''
+const API_BASE = _raw ? `${_raw}/api` : '/api'
 
 export function useGoogleAuth() {
   useAuth() // ensure hook is called inside AuthProvider tree; result unused here
