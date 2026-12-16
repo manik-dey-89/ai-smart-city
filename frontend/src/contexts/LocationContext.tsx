@@ -90,6 +90,20 @@ export const LocationProvider: React.FC<{ children: ReactNode }> = ({ children }
 
   const _doFetch = useCallback(async (query: string) => {
     if (!query.trim() || query.trim().length < 2) return;
+
+    // ── Frontend cache: restore from localStorage if data is <10 min old ──
+    const cacheKey = `city_data_${query.trim().toLowerCase()}`;
+    try {
+      const raw = localStorage.getItem(cacheKey);
+      if (raw) {
+        const { data: cached, ts } = JSON.parse(raw);
+        if (Date.now() - ts < 10 * 60 * 1000) {   // 10 min TTL
+          setData(cached);
+          return;
+        }
+      }
+    } catch { /* corrupt cache — ignore */ }
+
     setLoading(true);
     setError('');
     try {
@@ -99,7 +113,6 @@ export const LocationProvider: React.FC<{ children: ReactNode }> = ({ children }
       if (!res.ok) {
         let detail = 'Live data temporarily unavailable';
         try { const j = await res.json(); detail = j.detail || detail; } catch { /* skip */ }
-        // Translate raw HTTP error codes into user-friendly messages
         if (res.status === 429 || detail.includes('429') || detail.toLowerCase().includes('rate-limit')) {
           detail = 'Too many requests — please wait a moment and try again.';
         } else if (res.status === 502 || res.status === 503 || res.status === 504) {
@@ -110,9 +123,11 @@ export const LocationProvider: React.FC<{ children: ReactNode }> = ({ children }
       }
       const json: CitizenData = await res.json();
       setData(json);
-      // Persist the searched city so dashboard can restore it on next mount
-      // without re-hitting the geocoding API.
-      try { localStorage.setItem('last_city', query.trim()); } catch { /* ignore */ }
+      // Persist city name and full response in localStorage
+      try {
+        localStorage.setItem('last_city', query.trim());
+        localStorage.setItem(cacheKey, JSON.stringify({ data: json, ts: Date.now() }));
+      } catch { /* storage full — ignore */ }
     } catch (e) {
       if (e instanceof TypeError && e.message.includes('fetch')) {
         setError('Network error — could not reach the server');

@@ -174,11 +174,15 @@ const Dashboard: React.FC = () => {
   const [activityLoading, setActivityLoading] = useState(false);
 
   useEffect(() => {
-    // On mount: restore last city from localStorage (avoids re-hitting Nominatim
-    // on every navigation). Only falls back to Kolkata if nothing was saved yet.
+    // On mount: only auto-load if the user previously searched a city.
+    // Never auto-load a default city — prevents cold-start API calls
+    // that trigger Nominatim 429s on the deployed site.
     const saved = localStorage.getItem('last_city');
-    const city = saved || 'Kolkata';
-    searchLocationAuto(city).then(() => setInitialDone(true));
+    if (saved) {
+      searchLocationAuto(saved).then(() => setInitialDone(true));
+    } else {
+      setInitialDone(true); // show search box, wait for user input
+    }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Fetch real recent activity from DB on mount
