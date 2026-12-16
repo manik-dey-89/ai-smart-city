@@ -174,9 +174,11 @@ const Dashboard: React.FC = () => {
   const [activityLoading, setActivityLoading] = useState(false);
 
   useEffect(() => {
-    // Only auto-init with Kolkata if user has NOT already manually chosen a location.
-    // searchLocationAuto silently skips when mode === 'manual'.
-    searchLocationAuto('Kolkata').then(() => setInitialDone(true));
+    // On mount: restore last city from localStorage (avoids re-hitting Nominatim
+    // on every navigation). Only falls back to Kolkata if nothing was saved yet.
+    const saved = localStorage.getItem('last_city');
+    const city = saved || 'Kolkata';
+    searchLocationAuto(city).then(() => setInitialDone(true));
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Fetch real recent activity from DB on mount

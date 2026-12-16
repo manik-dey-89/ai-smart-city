@@ -178,7 +178,7 @@ async def geocode(query: str) -> LocationInfo:
     last_exc: Exception = Exception("Geocoding failed")
     for attempt in range(3):          # up to 3 attempts with back-off
         if attempt:
-            await asyncio.sleep(1.5 * attempt)   # 1.5 s, 3.0 s
+            await asyncio.sleep(2.0 * attempt)   # 2.0 s, 4.0 s
         async with httpx.AsyncClient(timeout=HTTPX_TIMEOUT, headers=HEADERS) as client:
             try:
                 resp = await client.get(url, params=params)
@@ -418,8 +418,15 @@ async def get_citizen_dashboard(
 ):
     """
     Single endpoint that returns location + weather + AQI together.
-    Fetches weather and AQI concurrently.
+    Fetches weather and AQI concurrently. Full response is cached 10 min.
     """
+    # Cache the entire dashboard response — avoids repeated Open-Meteo + Nominatim
+    # calls when multiple users request the same city within the TTL window.
+    dashboard_cache_key = f"dash:{q.lower().strip()}"
+    cached_dash = _cache.get(dashboard_cache_key, WEATHER_TTL)
+    if cached_dash:
+        return cached_dash
+
     location = await geocode(q)
 
     # Run weather + AQI concurrently
@@ -429,11 +436,10 @@ async def get_citizen_dashboard(
 
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    # Quick traffic status (no full fetch needed for dashboard card)
     t_idx = _congestion_index(location.city, location.lat)
     t_status = _status_from_index(t_idx)
 
-    return CitizenDashboardResponse(
+    result = CitizenDashboardResponse(
         location=location,
         weather=current,
         forecast=forecast,
@@ -442,6 +448,8 @@ async def get_citizen_dashboard(
         water_status="Source not connected",
         last_updated=now_iso,
     )
+    _cache.set(dashboard_cache_key, result)
+    return result
 
 
 # ─── Traffic helpers ──────────────────────────────────────────────────────────

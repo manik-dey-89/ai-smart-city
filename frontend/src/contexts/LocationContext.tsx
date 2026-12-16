@@ -110,6 +110,9 @@ export const LocationProvider: React.FC<{ children: ReactNode }> = ({ children }
       }
       const json: CitizenData = await res.json();
       setData(json);
+      // Persist the searched city so dashboard can restore it on next mount
+      // without re-hitting the geocoding API.
+      try { localStorage.setItem('last_city', query.trim()); } catch { /* ignore */ }
     } catch (e) {
       if (e instanceof TypeError && e.message.includes('fetch')) {
         setError('Network error — could not reach the server');
