@@ -69,7 +69,7 @@ WEATHER_TTL = 600    # 10 min
 AQI_TTL     = 600    # 10 min
 TRAFFIC_TTL = 300    # 5 min
 
-HTTPX_TIMEOUT = httpx.Timeout(10.0)
+HTTPX_TIMEOUT = httpx.Timeout(20.0)  # increased for Render cold starts
 HEADERS = {"User-Agent": "SmartCityDashboard/1.0 (educational project)"}
 
 # ─── WMO weather-code → human description ────────────────────────────────────
@@ -417,24 +417,50 @@ async def get_citizen_dashboard(
     current_user=Depends(get_current_active_user),
 ):
     """
-    Single endpoint that returns location + weather + AQI together.
-    Fetches weather and AQI concurrently. Full response is cached 10 min.
+    Single endpoint: location + weather + AQI.
+    Partial failures (weather or AQI timeout) return available data
+    rather than crashing with 502.
     """
-    # Cache the entire dashboard response — avoids repeated Open-Meteo + Nominatim
-    # calls when multiple users request the same city within the TTL window.
     dashboard_cache_key = f"dash:{q.lower().strip()}"
     cached_dash = _cache.get(dashboard_cache_key, WEATHER_TTL)
     if cached_dash:
         return cached_dash
 
     location = await geocode(q)
-
-    # Run weather + AQI concurrently
-    weather_task = fetch_weather(location.lat, location.lng)
-    aqi_task     = fetch_aqi(location.lat, location.lng, location)
-    (current, forecast), aqi = await asyncio.gather(weather_task, aqi_task)
-
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    # Run weather + AQI concurrently with individual error handling
+    # so a single API timeout doesn't crash the whole endpoint with 502
+    async def safe_weather():
+        try:
+            return await fetch_weather(location.lat, location.lng)
+        except Exception:
+            return None
+
+    async def safe_aqi():
+        try:
+            return await fetch_aqi(location.lat, location.lng, location)
+        except Exception:
+            return None
+
+    weather_result, aqi_result = await asyncio.gather(safe_weather(), safe_aqi())
+
+    if weather_result is None:
+        current = RealCurrentWeather(
+            temp=0, feels_like=0, humidity=0, wind_speed=0,
+            precipitation=0, condition="Data unavailable",
+            condition_code=0, last_updated=now_iso,
+        )
+        forecast = []
+    else:
+        current, forecast = weather_result
+
+    if aqi_result is None:
+        aqi_result = RealAQIResponse(
+            location=location,
+            aqi_category="Data temporarily unavailable",
+            last_updated=now_iso,
+        )
 
     t_idx = _congestion_index(location.city, location.lat)
     t_status = _status_from_index(t_idx)
@@ -443,12 +469,13 @@ async def get_citizen_dashboard(
         location=location,
         weather=current,
         forecast=forecast,
-        aqi=aqi,
+        aqi=aqi_result,
         traffic_status=t_status,
         water_status="Source not connected",
         last_updated=now_iso,
     )
-    _cache.set(dashboard_cache_key, result)
+    if weather_result is not None:
+        _cache.set(dashboard_cache_key, result)
     return result
 
 

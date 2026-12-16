@@ -116,7 +116,7 @@ export const LocationProvider: React.FC<{ children: ReactNode }> = ({ children }
         if (res.status === 429 || detail.includes('429') || detail.toLowerCase().includes('rate-limit')) {
           detail = 'Too many requests — please wait a moment and try again.';
         } else if (res.status === 502 || res.status === 503 || res.status === 504) {
-          detail = 'Location service temporarily unavailable. Try again shortly.';
+          detail = 'Weather service temporarily unavailable — please try again in a moment.';
         }
         setError(detail);
         return;
