@@ -225,20 +225,23 @@ const CityMap: React.FC = () => {
 
   /* ── Direct Overpass fallback (browser → Overpass when backend returns 0) ── */
   const fetchOverpassDirect = useCallback(async (
-    lat: number, lng: number, layer: string
+    lat: number, lng: number, layer: string, signal?: AbortSignal,
+    onGroupResult?: (markers: MapMarker[]) => void
   ): Promise<MapMarker[]> => {
     const AMENITY_GROUPS: Record<string, string[][]> = {
       emergency: [["hospital", "clinic", "pharmacy", "fire_station", "police"]],
       traffic:   [["fuel", "bus_station", "parking"]],
       sensors:   [["bank", "atm", "school", "post_office", "supermarket"]],
     };
-    // For "all" layer, combine into ONE single query to minimise round-trips
-    const allAmenities = ["hospital", "clinic", "pharmacy", "fire_station", "police",
-                          "fuel", "bus_station", "parking",
-                          "bank", "atm", "school", "post_office", "supermarket"];
 
+    // For "all" layer, use 3 parallel sub-group queries for progressive rendering
+    // (instead of one giant 13-amenity combined query)
     const groups = layer === 'all'
-      ? [allAmenities]                             // single combined request
+      ? [
+          ["hospital", "clinic", "pharmacy", "fire_station", "police"],   // emergency
+          ["fuel", "bus_station", "parking"],                              // traffic
+          ["bank", "atm", "school", "post_office", "supermarket"],         // sensors
+        ]
       : (AMENITY_GROUPS[layer] || AMENITY_GROUPS.emergency);
 
     const AMENITY_TYPE: Record<string, string> = {
@@ -290,17 +293,27 @@ const CityMap: React.FC = () => {
 
       // Race all mirrors simultaneously — first non-empty response wins
       const mirrorRequests = MIRRORS.map(async mirror => {
-        const resp = await fetch(mirror, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body,
-          signal: AbortSignal.timeout(18000),
-        });
-        if (!resp.ok) throw new Error(`${resp.status}`);
-        const json = await resp.json();
-        const markers = parseElements(json.elements || []);
-        if (markers.length === 0) throw new Error('empty');
-        return markers;
+        // Combine the per-mirror 12 s timeout with any external abort signal
+        const mirrorCtrl = new AbortController();
+        const timeoutId = setTimeout(() => mirrorCtrl.abort(), 12000);
+        if (signal) {
+          signal.addEventListener('abort', () => mirrorCtrl.abort(), { once: true });
+        }
+        try {
+          const resp = await fetch(mirror, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body,
+            signal: mirrorCtrl.signal,
+          });
+          if (!resp.ok) throw new Error(`${resp.status}`);
+          const json = await resp.json();
+          const markers = parseElements(json.elements || []);
+          if (markers.length === 0) throw new Error('empty');
+          return markers;
+        } finally {
+          clearTimeout(timeoutId);
+        }
       });
 
       // Race all mirrors — first successful one wins, others are ignored
@@ -314,18 +327,27 @@ const CityMap: React.FC = () => {
       });
     };
 
-    // Run all groups in parallel
-    const results = await Promise.allSettled(groups.map(fetchGroup));
+    // Run all groups in parallel with progressive rendering via onGroupResult
     const seen = new Set<string>();
-    const markers: MapMarker[] = [];
-    for (const r of results) {
-      if (r.status !== 'fulfilled') continue;
-      for (const m of r.value) {
-        const key = `${m.name.slice(0, 20)}_${m.lat.toFixed(3)}_${m.lng.toFixed(3)}`;
-        if (!seen.has(key)) { seen.add(key); markers.push(m); }
-      }
-    }
-    return markers.sort((a, b) => {
+    const allMarkers: MapMarker[] = [];
+
+    const groupPromises = groups.map(g =>
+      fetchGroup(g).then(groupMarkers => {
+        const fresh: MapMarker[] = [];
+        for (const m of groupMarkers) {
+          const key = `${m.name.slice(0, 20)}_${m.lat.toFixed(3)}_${m.lng.toFixed(3)}`;
+          if (!seen.has(key)) { seen.add(key); allMarkers.push(m); fresh.push(m); }
+        }
+        if (fresh.length > 0 && onGroupResult) {
+          onGroupResult(fresh);
+        }
+        return groupMarkers;
+      })
+    );
+
+    await Promise.allSettled(groupPromises);
+
+    return allMarkers.sort((a, b) => {
       const da = parseFloat(a.status?.split(' ')[0] || '99');
       const db2 = parseFloat(b.status?.split(' ')[0] || '99');
       return da - db2;
@@ -375,7 +397,7 @@ const CityMap: React.FC = () => {
 
     // ═══════════════════════════════════════════════════════════════
     // PHASE 2 — OSM facilities
-    // Strategy: race backend (fast when cached) against a 3 s timeout.
+    // Strategy: race backend (fast when cached) against a 5 s timeout.
     // If backend wins with data → use it.
     // Otherwise → query Overpass directly from the browser.
     // This eliminates the 20-25 s wait when Render's server IPs are
@@ -383,10 +405,10 @@ const CityMap: React.FC = () => {
     // ═══════════════════════════════════════════════════════════════
     setPhase2Loading(true);
     try {
-      // Try backend with a hard 3-second cap
+      // Try backend with a hard 5-second cap
       let backendMarkers: MapMarker[] = [];
       try {
-        const backendTimeout = new Promise<null>(resolve => setTimeout(() => resolve(null), 3000));
+        const backendTimeout = new Promise<null>(resolve => setTimeout(() => resolve(null), 5000));
         const backendFetch = authFetch(
           `/api/map/markers?layer=${activeLayer}&lat=${lat}&lng=${lng}&radius=6000`,
           { signal: p2Ctrl.signal }
@@ -410,7 +432,26 @@ const CityMap: React.FC = () => {
       } else {
         // Backend slow/blocked — query Overpass directly from browser
         try {
-          const directMarkers = await fetchOverpassDirect(lat, lng, activeLayer);
+          const directMarkers = await fetchOverpassDirect(lat, lng, activeLayer, p2Ctrl.signal,
+            (groupMarkers) => {
+              // Progressive rendering: merge each group's markers as it arrives
+              if (p2Seq !== p2SeqRef.current) return;
+              setMarkers(prev => {
+                const dbOnly = prev.filter(m =>
+                  m.id.startsWith('em-') || m.id.startsWith('cmp-') || m.id.startsWith('ti-')
+                );
+                const osmExisting = prev.filter(m =>
+                  !m.id.startsWith('em-') && !m.id.startsWith('cmp-') && !m.id.startsWith('ti-')
+                );
+                const seen = new Set([...dbOnly, ...osmExisting].map(m => m.id));
+                const merged = [...dbOnly, ...osmExisting];
+                for (const m of groupMarkers) {
+                  if (!seen.has(m.id)) { seen.add(m.id); merged.push(m); }
+                }
+                return merged;
+              });
+            }
+          );
           if (p2Seq !== p2SeqRef.current) return;
           setMarkers(prev => {
             // Keep DB markers (complaints, SOS, traffic), add OSM on top

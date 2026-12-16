@@ -20,7 +20,7 @@ import asyncio
 from typing import Optional, List, Dict, Tuple, Any, Set
 
 import httpx
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy.orm import Session
 
 from ..database import get_db
@@ -350,6 +350,7 @@ def get_db_markers(
     radius: Optional[int]   = Query(6000),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_active_user),
+    response: Response = None,
 ):
     """
     Instant DB-only endpoint — returns complaint / emergency / traffic markers
@@ -359,6 +360,8 @@ def get_db_markers(
     center_lng = lng if lng is not None else 88.3639
     r_m = radius or 6000
     markers = _db_markers(center_lat, center_lng, layer, r_m, db)
+    if response is not None:
+        response.headers["Cache-Control"] = "max-age=300"
     return MapResponse(markers=_dedup(markers))
 
 
@@ -370,6 +373,7 @@ async def get_map_markers(
     radius: Optional[int]   = Query(6000),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_active_user),
+    response: Response = None,
 ):
     """
     Full markers endpoint: OSM facilities (via Overpass, cached) + DB data.
@@ -387,4 +391,6 @@ async def get_map_markers(
     # 2. DB markers
     db_markers = _db_markers(center_lat, center_lng, layer, r_m, db)
 
+    if response is not None:
+        response.headers["Cache-Control"] = "max-age=300"
     return MapResponse(markers=_dedup(osm_markers + db_markers))
