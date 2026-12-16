@@ -98,7 +98,6 @@ PERMISSIONS = [
     ("traffic:read",            "traffic",       "read"),
     ("air-quality:read",        "air-quality",   "read"),
     ("water:read",              "water",         "read"),
-    ("electricity:read",        "electricity",   "read"),
     ("complaints:read",         "complaints",    "read"),
     ("complaints:write",        "complaints",    "write"),
     ("emergency:read",          "emergency",     "read"),
