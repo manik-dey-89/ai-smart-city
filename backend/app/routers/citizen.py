@@ -1257,3 +1257,80 @@ def citizen_my_emergencies(
         }
         for r in reqs
     ]
+
+
+# ─── Citizen Recent Activity endpoint ────────────────────────────────────────
+
+from ..models import Complaint as _Complaint
+
+
+@router.get("/activity")
+def citizen_get_activity(
+    current_user=Depends(get_current_active_user),
+    db: _Session = Depends(_get_db),
+):
+    """
+    Returns recent activity for the citizen dashboard — all data from the real DB.
+    - recent_complaints: latest 5 complaints filed by the logged-in user
+    - recent_emergencies: latest 5 emergency requests filed by the logged-in user
+    - recent_alerts: latest 5 active city-wide alerts
+    """
+    complaints_raw = (
+        db.query(_Complaint)
+        .filter(_Complaint.user_id == current_user.id)
+        .order_by(_Complaint.created_at.desc())
+        .limit(5)
+        .all()
+    )
+    emergencies_raw = (
+        db.query(_EmergencyRequest)
+        .filter(_EmergencyRequest.user_id == current_user.id)
+        .order_by(_EmergencyRequest.created_at.desc())
+        .limit(5)
+        .all()
+    )
+    alerts_raw = (
+        db.query(_Alert)
+        .filter(_Alert.status == "active")
+        .order_by(_Alert.created_at.desc())
+        .limit(5)
+        .all()
+    )
+
+    return {
+        "recent_complaints": [
+            {
+                "id": c.id,
+                "type": c.type,
+                "title": c.title,
+                "priority": c.priority,
+                "status": c.status,
+                "tracking_id": c.tracking_id,
+                "created_at": c.created_at.isoformat() if c.created_at else None,
+            }
+            for c in complaints_raw
+        ],
+        "recent_emergencies": [
+            {
+                "id": r.id,
+                "type": r.type,
+                "title": r.title,
+                "priority": r.priority,
+                "status": r.status,
+                "is_resolved": r.is_resolved,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            }
+            for r in emergencies_raw
+        ],
+        "recent_alerts": [
+            {
+                "id": a.id,
+                "type": a.type,
+                "title": a.title,
+                "severity": a.severity,
+                "status": a.status,
+                "created_at": a.created_at.isoformat() if a.created_at else None,
+            }
+            for a in alerts_raw
+        ],
+    }

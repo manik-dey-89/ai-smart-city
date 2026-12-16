@@ -5,9 +5,43 @@ import {
   FiSearch, FiMapPin, FiLoader, FiAlertCircle, FiRefreshCw,
   FiSun, FiCloud, FiCloudRain, FiCloudLightning, FiCloudSnow,
   FiWind, FiDroplet, FiTruck, FiArrowRight, FiThermometer,
+  FiMessageSquare, FiBell, FiZap,
 } from 'react-icons/fi';
 import { useLocation as useLocCtx } from '../contexts/LocationContext';
 import { useAuth } from '../contexts/AuthContext';
+
+// ─── Recent Activity types ────────────────────────────────────────────────────
+interface ActivityComplaint {
+  id: string;
+  type: string;
+  title: string;
+  priority: string;
+  status: string;
+  tracking_id: string | null;
+  created_at: string | null;
+}
+interface ActivityEmergency {
+  id: string;
+  type: string;
+  title: string;
+  priority: string;
+  status: string;
+  is_resolved: boolean;
+  created_at: string | null;
+}
+interface ActivityAlert {
+  id: string;
+  type: string;
+  title: string;
+  severity: string;
+  status: string;
+  created_at: string | null;
+}
+interface ActivityData {
+  recent_complaints: ActivityComplaint[];
+  recent_emergencies: ActivityEmergency[];
+  recent_alerts: ActivityAlert[];
+}
 
 // ─── WMO helpers ─────────────────────────────────────────────────────────────
 function wmoIcon(code: number): { Icon: React.ElementType; color: string } {
@@ -134,13 +168,25 @@ const SummaryCard: React.FC<{
 // ─── Dashboard ────────────────────────────────────────────────────────────────
 const Dashboard: React.FC = () => {
   const { data, loading, error, locationMode, searchLocation, searchLocationAuto, setAutoMode, clearError } = useLocCtx();
-  const { user } = useAuth();
+  const { user, authFetch } = useAuth();
   const [initialDone, setInitialDone] = useState(false);
+  const [activity, setActivity] = useState<ActivityData | null>(null);
+  const [activityLoading, setActivityLoading] = useState(false);
 
   useEffect(() => {
     // Only auto-init with Kolkata if user has NOT already manually chosen a location.
     // searchLocationAuto silently skips when mode === 'manual'.
     searchLocationAuto('Kolkata').then(() => setInitialDone(true));
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Fetch real recent activity from DB on mount
+  useEffect(() => {
+    setActivityLoading(true);
+    authFetch('/api/citizen/activity')
+      .then(res => res.ok ? res.json() : null)
+      .then((json: ActivityData | null) => { if (json) setActivity(json); })
+      .catch(() => { /* activity fetch failure is non-critical */ })
+      .finally(() => setActivityLoading(false));
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const w   = data?.weather;
@@ -394,6 +440,122 @@ const Dashboard: React.FC = () => {
                     </span>
                   </Link>
                 ))}
+              </div>
+            </motion.div>
+
+            {/* ── Recent Activity ── */}
+            <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }}
+              transition={{ delay: 0.4 }}>
+              <div className="flex items-center justify-between mb-3">
+                <h2 className="font-semibold text-white">Recent Activity</h2>
+                {activityLoading && <FiLoader size={14} className="animate-spin text-cyan-400" />}
+              </div>
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+
+                {/* Recent Complaints */}
+                <div className="glass-card p-5">
+                  <div className="flex items-center justify-between mb-3">
+                    <div className="flex items-center gap-2">
+                      <FiMessageSquare size={15} className="text-yellow-400" />
+                      <h3 className="text-sm font-semibold text-white">My Complaints</h3>
+                    </div>
+                    <Link to="/complaints" className="text-xs text-cyan-400 hover:opacity-80 flex items-center gap-1">
+                      View all <FiArrowRight size={10} />
+                    </Link>
+                  </div>
+                  {activity && activity.recent_complaints.length > 0 ? (
+                    <ul className="space-y-2">
+                      {activity.recent_complaints.map(c => (
+                        <li key={c.id} className="flex items-start gap-2 py-2 border-b border-white/5 last:border-0">
+                          <div className="flex-1 min-w-0">
+                            <p className="text-xs font-medium text-white truncate">{c.title}</p>
+                            <div className="flex items-center gap-2 mt-0.5">
+                              <span className="text-xs text-gray-500 capitalize">{c.type}</span>
+                              <span className={`text-xs font-semibold capitalize ${
+                                c.priority === 'high' ? 'text-red-400'
+                                : c.priority === 'medium' ? 'text-yellow-400'
+                                : 'text-green-400'
+                              }`}>{c.priority}</span>
+                              <span className="text-xs text-gray-600 capitalize">{c.status}</span>
+                            </div>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : !activityLoading ? (
+                    <p className="text-xs text-gray-500 py-4 text-center">No complaints filed yet</p>
+                  ) : null}
+                </div>
+
+                {/* Recent Emergencies */}
+                <div className="glass-card p-5">
+                  <div className="flex items-center justify-between mb-3">
+                    <div className="flex items-center gap-2">
+                      <FiZap size={15} className="text-red-400" />
+                      <h3 className="text-sm font-semibold text-white">My Emergencies</h3>
+                    </div>
+                    <Link to="/emergency" className="text-xs text-cyan-400 hover:opacity-80 flex items-center gap-1">
+                      View all <FiArrowRight size={10} />
+                    </Link>
+                  </div>
+                  {activity && activity.recent_emergencies.length > 0 ? (
+                    <ul className="space-y-2">
+                      {activity.recent_emergencies.map(e => (
+                        <li key={e.id} className="flex items-start gap-2 py-2 border-b border-white/5 last:border-0">
+                          <div className="flex-1 min-w-0">
+                            <p className="text-xs font-medium text-white truncate">{e.title}</p>
+                            <div className="flex items-center gap-2 mt-0.5">
+                              <span className="text-xs text-gray-500 capitalize">{e.type}</span>
+                              <span className={`text-xs font-semibold capitalize ${
+                                e.priority === 'high' ? 'text-red-400'
+                                : e.priority === 'medium' ? 'text-yellow-400'
+                                : 'text-green-400'
+                              }`}>{e.priority}</span>
+                              {e.is_resolved && (
+                                <span className="text-xs text-green-400">Resolved</span>
+                              )}
+                            </div>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : !activityLoading ? (
+                    <p className="text-xs text-gray-500 py-4 text-center">No emergency requests filed yet</p>
+                  ) : null}
+                </div>
+
+                {/* Recent Alerts */}
+                <div className="glass-card p-5">
+                  <div className="flex items-center justify-between mb-3">
+                    <div className="flex items-center gap-2">
+                      <FiBell size={15} className="text-orange-400" />
+                      <h3 className="text-sm font-semibold text-white">City Alerts</h3>
+                    </div>
+                  </div>
+                  {activity && activity.recent_alerts.length > 0 ? (
+                    <ul className="space-y-2">
+                      {activity.recent_alerts.map(a => (
+                        <li key={a.id} className="flex items-start gap-2 py-2 border-b border-white/5 last:border-0">
+                          <div className="flex-1 min-w-0">
+                            <p className="text-xs font-medium text-white truncate">{a.title}</p>
+                            <div className="flex items-center gap-2 mt-0.5">
+                              <span className="text-xs text-gray-500 capitalize">{a.type.toLowerCase()}</span>
+                              <span className={`text-xs font-semibold capitalize ${
+                                a.severity === 'critical' ? 'text-red-400'
+                                : a.severity === 'high' ? 'text-orange-400'
+                                : a.severity === 'medium' ? 'text-yellow-400'
+                                : 'text-green-400'
+                              }`}>{a.severity}</span>
+                            </div>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : !activityLoading ? (
+                    <p className="text-xs text-gray-500 py-4 text-center">No active city alerts</p>
+                  ) : null}
+                </div>
+
               </div>
             </motion.div>
 
