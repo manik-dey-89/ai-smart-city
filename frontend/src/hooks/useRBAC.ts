@@ -11,7 +11,7 @@ import { useAuth } from '../contexts/AuthContext';
  *   complaints, emergency, profile
  *
  * Future admin modules (preserved for merge, NOT in sidebar yet):
- *   water, electricity, waste, traffic, air-quality, weather
+ *   water, electricity, traffic, air-quality, weather
  */
 const ROLE_PERMISSIONS: Record<string, string[]> = {
   // ── Super admin: everything ────────────────────────────────────────────
@@ -19,7 +19,7 @@ const ROLE_PERMISSIONS: Record<string, string[]> = {
     'dashboard', 'map',
     'admin', 'admin-complaints', 'admin-emergency', 'admin-alerts',
     'users', 'roles', 'profile',
-    'traffic', 'air-quality', 'water', 'water-flood', 'electricity', 'waste',
+    'traffic', 'air-quality', 'water', 'water-flood', 'electricity',
     'complaints', 'emergency', 'weather',
     'case-detail', 'officer-complaints', 'agriculture',
   ],
@@ -28,7 +28,7 @@ const ROLE_PERMISSIONS: Record<string, string[]> = {
     'dashboard', 'map',
     'admin', 'admin-complaints', 'admin-emergency', 'admin-alerts',
     'users', 'roles', 'profile',
-    'traffic', 'air-quality', 'water', 'water-flood', 'electricity', 'waste',
+    'traffic', 'air-quality', 'water', 'water-flood', 'electricity',
     'complaints', 'emergency', 'weather',
     'case-detail', 'officer-complaints', 'agriculture',
   ],
@@ -37,7 +37,7 @@ const ROLE_PERMISSIONS: Record<string, string[]> = {
     'dashboard', 'map',
     'admin', 'admin-complaints', 'admin-emergency', 'admin-alerts',
     'users', 'roles', 'profile',
-    'traffic', 'air-quality', 'water', 'water-flood', 'electricity', 'waste',
+    'traffic', 'air-quality', 'water', 'water-flood', 'electricity',
     'complaints', 'emergency', 'weather',
     'case-detail', 'officer-complaints', 'agriculture',
   ],

@@ -2,7 +2,7 @@ import React, { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
-  FiTruck, FiWind, FiCloud, FiDroplet, FiTrash2, FiMessageSquare,
+  FiTruck, FiWind, FiCloud, FiDroplet, FiMessageSquare,
   FiAlertOctagon, FiMap, FiZap, FiShield, FiActivity, FiCpu,
   FiArrowRight, FiCheck, FiChevronDown, FiChevronUp,
   FiBarChart2, FiNavigation, FiUsers, FiLock, FiSun,
@@ -92,22 +92,6 @@ const FEATURES: Feature[] = [
       'Integration with city emergency services',
     ],
     img: '/illustrations/02_water_level_illustration.png',
-  },
-  {
-    id: 'waste',
-    icon: FiTrash2, color: 'text-purple-400', bg: 'bg-purple-500/10',
-    title: 'Smart Waste Management',
-    tagline: 'IoT-connected bins and collection scheduling',
-    description: 'Track garbage collection routes, monitor smart bin fill levels and optimise waste management operations across all city zones using IoT sensor integration.',
-    bullets: [
-      'Smart bin fill-level monitoring',
-      'Collection schedule management',
-      'Route optimisation for trucks',
-      'Zone-based waste analytics',
-      'Citizen complaint routing to waste dept',
-      'Monthly waste volume reporting',
-    ],
-    img: '/illustrations/04_garbage_truck_illustration.png',
   },
   {
     id: 'complaints',

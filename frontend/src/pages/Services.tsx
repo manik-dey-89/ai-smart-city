@@ -2,7 +2,7 @@ import React, { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { motion } from 'framer-motion'
 import {
-  FiTruck, FiWind, FiCloud, FiDroplet, FiTrash2, FiMessageSquare,
+  FiTruck, FiWind, FiCloud, FiDroplet, FiMessageSquare,
   FiAlertOctagon, FiMap, FiArrowRight, FiCheck, FiUsers,
   FiShield, FiActivity, FiNavigation, FiSearch, FiSun,
 } from 'react-icons/fi'
@@ -63,15 +63,6 @@ const SERVICES: Service[] = [
     role: 'Citizens & Emergency Services',
     loginRole: 'citizen',
     category: ['All', 'Citizens', 'Emergency'],
-  },
-  {
-    icon: FiTrash2, color: 'text-purple-400', bg: 'bg-purple-500/10', glow: 'shadow-purple-500/20',
-    title: 'Waste Management',
-    desc: 'Smart bin monitoring, collection scheduling and route optimisation for a cleaner city.',
-    features: ['Smart bin fill levels', 'Collection schedules', 'Route optimisation', 'Zone analytics'],
-    role: 'Municipal Officers & Admins',
-    loginRole: 'admin',
-    category: ['All', 'Officers', 'Administration'],
   },
   {
     icon: FiMessageSquare, color: 'text-yellow-400', bg: 'bg-yellow-500/10', glow: 'shadow-yellow-500/20',

@@ -18,7 +18,6 @@ import AirQuality from './pages/AirQuality'
 import Water from './pages/Water'
 import WaterFlood from './pages/WaterFlood'
 import Electricity from './pages/Electricity'
-import Waste from './pages/Waste'
 import Complaints from './pages/Complaints'
 import Emergency from './pages/Emergency'
 import Weather from './pages/Weather'
@@ -99,7 +98,6 @@ const AppContent = () => {
               <Route path="/water-flood" element={<Page element={<WaterFlood />}     requiredKey="water-flood" />} />
               <Route path="/water"       element={<Page element={<Water />}          requiredKey="water"       />} />
               <Route path="/electricity" element={<Page element={<Electricity />}    requiredKey="electricity"  />} />
-              <Route path="/waste"       element={<Page element={<Waste />}          requiredKey="waste"       />} />
               <Route path="/complaints"  element={<Page element={<Complaints />}     requiredKey="complaints"  />} />
               <Route path="/emergency"   element={<Page element={<Emergency />}      requiredKey="emergency"   />} />
               <Route path="/admin"             element={<Page element={<Admin />}             requiredKey="admin"             />} />
