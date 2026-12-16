@@ -74,6 +74,57 @@ interface LocationContextType {
 
 const LocationContext = createContext<LocationContextType | undefined>(undefined);
 
+// ── WMO weather code → description (matches backend) ─────────────────────────
+const WMO_CODES: Record<number, string> = {
+  0: 'Clear Sky', 1: 'Mainly Clear', 2: 'Partly Cloudy', 3: 'Overcast',
+  45: 'Foggy', 48: 'Icy Fog', 51: 'Light Drizzle', 53: 'Moderate Drizzle',
+  61: 'Slight Rain', 63: 'Moderate Rain', 65: 'Heavy Rain',
+  80: 'Slight Showers', 81: 'Moderate Showers', 82: 'Heavy Showers',
+  95: 'Thunderstorm',
+};
+const wmoDesc = (code: number) => WMO_CODES[code] ?? 'Partly Cloudy';
+
+// ── Fetch weather directly from Open-Meteo (browser → API, no backend) ───────
+async function fetchWeatherDirect(lat: number, lng: number): Promise<{ weather: CurrentWeather; forecast: ForecastDay[] } | null> {
+  try {
+    const params = new URLSearchParams({
+      latitude: String(lat), longitude: String(lng),
+      current: 'temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,precipitation,weather_code',
+      daily: 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,wind_speed_10m_max',
+      timezone: 'auto', forecast_days: '7',
+    });
+    const r = await fetch(`https://api.open-meteo.com/v1/forecast?${params}`, { signal: AbortSignal.timeout(15000) });
+    if (!r.ok) return null;
+    const d = await r.json();
+    const cur = d.current ?? {};
+    const daily = d.daily ?? {};
+    const now = new Date().toISOString();
+    const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const weather: CurrentWeather = {
+      temp: Math.round((cur.temperature_2m ?? 0) * 10) / 10,
+      feels_like: Math.round((cur.apparent_temperature ?? 0) * 10) / 10,
+      humidity: Math.round(cur.relative_humidity_2m ?? 0),
+      wind_speed: Math.round((cur.wind_speed_10m ?? 0) * 10) / 10,
+      precipitation: Math.round((cur.precipitation ?? 0) * 10) / 10,
+      condition: wmoDesc(cur.weather_code ?? 0),
+      condition_code: cur.weather_code ?? 0,
+      last_updated: now,
+    };
+    const dates: string[] = daily.time ?? [];
+    const forecast: ForecastDay[] = dates.map((date, i) => ({
+      date,
+      day_name: i === 0 ? 'Today' : DAY_NAMES[new Date(date).getDay()],
+      high: Math.round((daily.temperature_2m_max?.[i] ?? 0) * 10) / 10,
+      low: Math.round((daily.temperature_2m_min?.[i] ?? 0) * 10) / 10,
+      condition: wmoDesc(daily.weather_code?.[i] ?? 0),
+      condition_code: daily.weather_code?.[i] ?? 0,
+      precipitation_sum: Math.round((daily.precipitation_sum?.[i] ?? 0) * 10) / 10,
+      wind_max: Math.round((daily.wind_speed_10m_max?.[i] ?? 0) * 10) / 10,
+    }));
+    return { weather, forecast };
+  } catch { return null; }
+}
+
 export const LocationProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const { authFetch } = useAuth();
   const [data, setData]             = useState<CitizenData | null>(null);
@@ -122,11 +173,21 @@ export const LocationProvider: React.FC<{ children: ReactNode }> = ({ children }
         return;
       }
       const json: CitizenData = await res.json();
-      setData(json);
-      // Persist city name and full response in localStorage
+
+      // If backend returned placeholder weather (Open-Meteo timed out server-side),
+      // fetch weather directly from browser → Open-Meteo has CORS enabled.
+      let finalData = json;
+      if (!json.weather || json.weather.condition === 'Data unavailable' || json.weather.temp === 0 && json.weather.humidity === 0) {
+        const direct = await fetchWeatherDirect(json.location.lat, json.location.lng);
+        if (direct) {
+          finalData = { ...json, weather: direct.weather, forecast: direct.forecast };
+        }
+      }
+
+      setData(finalData);
       try {
         localStorage.setItem('last_city', query.trim());
-        localStorage.setItem(cacheKey, JSON.stringify({ data: json, ts: Date.now() }));
+        localStorage.setItem(cacheKey, JSON.stringify({ data: finalData, ts: Date.now() }));
       } catch { /* storage full — ignore */ }
     } catch (e) {
       if (e instanceof TypeError && e.message.includes('fetch')) {
