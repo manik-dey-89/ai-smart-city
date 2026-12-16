@@ -232,8 +232,13 @@ const CityMap: React.FC = () => {
       traffic:   [["fuel", "bus_station", "parking"]],
       sensors:   [["bank", "atm", "school", "post_office", "supermarket"]],
     };
+    // For "all" layer, combine into ONE single query to minimise round-trips
+    const allAmenities = ["hospital", "clinic", "pharmacy", "fire_station", "police",
+                          "fuel", "bus_station", "parking",
+                          "bank", "atm", "school", "post_office", "supermarket"];
+
     const groups = layer === 'all'
-      ? [...AMENITY_GROUPS.emergency, ...AMENITY_GROUPS.traffic, ...AMENITY_GROUPS.sensors]
+      ? [allAmenities]                             // single combined request
       : (AMENITY_GROUPS[layer] || AMENITY_GROUPS.emergency);
 
     const AMENITY_TYPE: Record<string, string> = {
@@ -247,54 +252,69 @@ const CityMap: React.FC = () => {
     const MIRRORS = [
       'https://overpass-api.de/api/interpreter',
       'https://overpass.kumi.systems/api/interpreter',
+      'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
     ];
+
+    const parseElements = (elements: any[]): MapMarker[] =>
+      elements.flatMap((el: any) => {
+        const tags = el.tags || {};
+        const amenity = tags.amenity || '';
+        if (!amenity) return [];
+        const elLat = el.lat ?? el.center?.lat;
+        const elLng = el.lon ?? el.center?.lon;
+        if (!elLat || !elLng) return [];
+        const dist = Math.round(Math.sqrt(
+          Math.pow((elLat - lat) * 111320, 2) +
+          Math.pow((elLng - lng) * 111320 * Math.cos(lat * Math.PI / 180), 2)
+        ));
+        const phone = tags.phone || tags['contact:phone'] || '';
+        const name = tags.name || tags['name:en'] ||
+          amenity.replace(/_/g, ' ').replace(/\b\w/g, (c: string) => c.toUpperCase());
+        return [{
+          id: `osm-direct-${el.id}-${amenity.slice(0, 6)}`,
+          type: AMENITY_TYPE[amenity] || 'place',
+          lat: Math.round(elLat * 1e6) / 1e6,
+          lng: Math.round(elLng * 1e6) / 1e6,
+          name,
+          status: `${(dist / 1000).toFixed(2)} km away${phone ? ` · ${phone}` : ''}`,
+        } as MapMarker];
+      });
 
     const fetchGroup = async (amenities: string[]): Promise<MapMarker[]> => {
       const parts = amenities.flatMap(a => [
         `node["amenity"="${a}"](around:6000,${lat},${lng});`,
         `way["amenity"="${a}"](around:6000,${lat},${lng});`,
       ]);
-      const query = `[out:json][timeout:20];\n(\n  ${parts.join('\n  ')}\n);\nout center 20;`;
+      const query = `[out:json][timeout:15];\n(\n  ${parts.join('\n  ')}\n);\nout center 25;`;
       const body = `data=${encodeURIComponent(query)}`;
 
-      for (const mirror of MIRRORS) {
-        try {
-          const resp = await fetch(mirror, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body,
-            signal: AbortSignal.timeout(25000),
-          });
-          if (!resp.ok) continue;
-          const json = await resp.json();
-          return (json.elements || []).flatMap((el: any) => {
-            const tags = el.tags || {};
-            const amenity = tags.amenity || '';
-            if (!amenity) return [];
-            const elLat = el.lat ?? el.center?.lat;
-            const elLng = el.lon ?? el.center?.lon;
-            if (!elLat || !elLng) return [];
-            const dist = Math.round(Math.sqrt(
-              Math.pow((elLat - lat) * 111320, 2) +
-              Math.pow((elLng - lng) * 111320 * Math.cos(lat * Math.PI / 180), 2)
-            ));
-            const phone = tags.phone || tags['contact:phone'] || '';
-            const name = tags.name || tags['name:en'] || amenity.replace(/_/g, ' ')
-              .replace(/\b\w/g, (c: string) => c.toUpperCase());
-            return [{
-              id: `osm-direct-${el.id}-${amenity.slice(0, 6)}`,
-              type: AMENITY_TYPE[amenity] || 'place',
-              lat: Math.round(elLat * 1e6) / 1e6,
-              lng: Math.round(elLng * 1e6) / 1e6,
-              name,
-              status: `${(dist / 1000).toFixed(2)} km away${phone ? ` · ${phone}` : ''}`,
-            } as MapMarker];
-          });
-        } catch { continue; }
-      }
-      return [];
+      // Race all mirrors simultaneously — first non-empty response wins
+      const mirrorRequests = MIRRORS.map(async mirror => {
+        const resp = await fetch(mirror, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body,
+          signal: AbortSignal.timeout(18000),
+        });
+        if (!resp.ok) throw new Error(`${resp.status}`);
+        const json = await resp.json();
+        const markers = parseElements(json.elements || []);
+        if (markers.length === 0) throw new Error('empty');
+        return markers;
+      });
+
+      // Race all mirrors — first successful one wins, others are ignored
+      let resolved = false;
+      return await new Promise<MapMarker[]>(resolve => {
+        let rejected = 0;
+        mirrorRequests.forEach(p =>
+          p.then(result => { if (!resolved) { resolved = true; resolve(result); } })
+           .catch(() => { rejected++; if (rejected === MIRRORS.length && !resolved) resolve([]); })
+        );
+      });
     };
 
+    // Run all groups in parallel
     const results = await Promise.allSettled(groups.map(fetchGroup));
     const seen = new Set<string>();
     const markers: MapMarker[] = [];
