@@ -1,7 +1,7 @@
 import React from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  FiDroplet, FiMapPin, FiRefreshCw, FiAlertCircle, FiLoader, FiExternalLink,
+  FiDroplet, FiMapPin, FiRefreshCw, FiAlertCircle, FiLoader,
 } from 'react-icons/fi';
 import { useLocation as useLocCtx, ForecastDay } from '../contexts/LocationContext';
 
@@ -189,27 +189,83 @@ const WaterFlood: React.FC = () => {
               </p>
             </motion.div>
 
-            {/* Live river data unavailable */}
+            {/* Extended precipitation analysis — from Open-Meteo data already loaded */}
             <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}
               transition={{ delay: 0.2 }} className="glass-card p-5 border border-white/5">
-              <h3 className="text-sm font-semibold text-white mb-2">River / Hydrological Data</h3>
-              <p className="text-sm text-gray-500 mb-3">
-                Live river gauge, discharge and water-level data requires integration with a
-                hydrological data provider (e.g.{' '}
-                <strong className="text-white">Copernicus GloFAS / CEMS</strong>).
-                This data is not currently connected.
+              <h3 className="text-sm font-semibold text-white mb-1 flex items-center gap-2">
+                <FiDroplet size={14} className="text-cyan-400" />
+                Precipitation Analysis
+              </h3>
+              <p className="text-xs text-gray-500 mb-4">
+                Derived from Open-Meteo 7-day forecast · Updated every 10 minutes
               </p>
-              <div className="flex flex-wrap gap-3 text-xs">
-                {['River Discharge', 'Flood Extent Forecast', 'Soil Moisture', 'Return Period'].map(f => (
-                  <span key={f} className="bg-gray-500/10 border border-gray-500/20 px-3 py-1.5 rounded-lg text-gray-500">
-                    {f} — Unavailable
-                  </span>
-                ))}
-                <a href="https://global-flood.emergency.copernicus.eu/" target="_blank" rel="noopener noreferrer"
-                  className="flex items-center gap-1 bg-blue-500/10 border border-blue-500/20 px-3 py-1.5 rounded-lg text-blue-400 hover:opacity-80 transition-opacity">
-                  GloFAS Portal <FiExternalLink size={11} />
-                </a>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
+                {/* Rainy days count */}
+                <div className="bg-blue-500/10 border border-blue-500/20 rounded-xl p-3 text-center">
+                  <p className="text-2xl font-extrabold text-blue-400">
+                    {forecast.filter(d => d.precipitation_sum > 0.5).length}
+                  </p>
+                  <p className="text-xs text-gray-500 mt-0.5">Rainy Days</p>
+                  <p className="text-[10px] text-gray-600">next 7 days</p>
+                </div>
+
+                {/* Peak single-day rain */}
+                <div className="bg-cyan-500/10 border border-cyan-500/20 rounded-xl p-3 text-center">
+                  <p className="text-2xl font-extrabold text-cyan-400">
+                    {forecast.length > 0 ? Math.max(...forecast.map(d => d.precipitation_sum)).toFixed(1) : '0.0'}
+                  </p>
+                  <p className="text-xs text-gray-500 mt-0.5">Peak Day (mm)</p>
+                  <p className="text-[10px] text-gray-600">highest single day</p>
+                </div>
+
+                {/* Current humidity */}
+                <div className="bg-teal-500/10 border border-teal-500/20 rounded-xl p-3 text-center">
+                  <p className="text-2xl font-extrabold text-teal-400">
+                    {weather?.humidity ?? 0}%
+                  </p>
+                  <p className="text-xs text-gray-500 mt-0.5">Humidity</p>
+                  <p className="text-[10px] text-gray-600">current reading</p>
+                </div>
+
+                {/* Wind speed */}
+                <div className="bg-purple-500/10 border border-purple-500/20 rounded-xl p-3 text-center">
+                  <p className="text-2xl font-extrabold text-purple-400">
+                    {weather?.wind_speed ?? 0}
+                  </p>
+                  <p className="text-xs text-gray-500 mt-0.5">Wind (km/h)</p>
+                  <p className="text-[10px] text-gray-600">current speed</p>
+                </div>
               </div>
+
+              {/* Flood safety tips based on risk */}
+              <div className={`rounded-xl p-4 ${risk.bg} border ${risk.bg.replace('bg-', 'border-').replace('/10', '/20')}`}>
+                <p className={`text-xs font-semibold uppercase tracking-wide ${risk.color} mb-2`}>
+                  Safety Guidance — {risk.level} Risk
+                </p>
+                <ul className="space-y-1">
+                  {risk.level === 'LOW' && [
+                    'No significant flooding risk in the next 7 days.',
+                    'Normal outdoor activities can proceed.',
+                    'Stay informed via local weather services.',
+                  ].map(t => <li key={t} className="text-xs text-gray-400 flex items-start gap-2"><span className="text-green-400 mt-0.5">✓</span>{t}</li>)}
+                  {risk.level === 'MODERATE' && [
+                    'Monitor drainage channels and low-lying areas.',
+                    'Avoid parking vehicles in flood-prone zones.',
+                    'Keep emergency contacts handy.',
+                  ].map(t => <li key={t} className="text-xs text-gray-400 flex items-start gap-2"><span className="text-orange-400 mt-0.5">⚠</span>{t}</li>)}
+                  {(risk.level === 'HIGH' || risk.level === 'SEVERE') && [
+                    'Avoid low-lying roads and underpasses during rain.',
+                    'Move valuables to higher ground if near flood-prone areas.',
+                    'Follow official evacuation guidance if issued.',
+                    'Call 112 for emergency assistance.',
+                  ].map(t => <li key={t} className="text-xs text-gray-400 flex items-start gap-2"><span className="text-red-400 mt-0.5">!</span>{t}</li>)}
+                </ul>
+              </div>
+
+              <p className="text-[10px] text-gray-600 mt-3 text-right">
+                Source: Open-Meteo Forecast · Not a substitute for official flood warnings
+              </p>
             </motion.div>
 
           </motion.div>
