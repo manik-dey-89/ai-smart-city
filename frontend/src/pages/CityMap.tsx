@@ -264,135 +264,91 @@ const CityMap: React.FC = () => {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [locData?.location?.lat, locData?.location?.lng]);
 
-  /* ── Direct Overpass fallback (browser → Overpass when backend returns 0) ── */
-  const fetchOverpassDirect = useCallback(async (
-    lat: number, lng: number, layer: string, signal?: AbortSignal,
+  /* ── Nominatim direct fallback (browser → Nominatim, fast + reliable) ──────
+   * Called when backend /api/map/markers returns 0 OSM markers.
+   * Runs all keyword queries in parallel, results appear within 1-2 s.
+   * ─────────────────────────────────────────────────────────────────────── */
+  const fetchNominatimDirect = useCallback(async (
+    lat: number, lng: number, activeLayer: string, cityName: string,
+    signal?: AbortSignal,
     onGroupResult?: (markers: MapMarker[]) => void
   ): Promise<MapMarker[]> => {
-    const AMENITY_GROUPS: Record<string, string[][]> = {
-      emergency: [["hospital", "clinic", "pharmacy", "fire_station", "police"]],
-      traffic:   [["fuel", "bus_station", "parking"]],
-      sensors:   [["bank", "atm", "school", "post_office", "supermarket"]],
+    const LAYER_QUERIES: Record<string, [string, string][]> = {
+      emergency: [
+        ['hospital',       'hospital'],
+        ['clinic',         'clinic'],
+        ['pharmacy',       'pharmacy'],
+        ['police station', 'police'],
+        ['fire station',   'fire'],
+      ],
+      traffic: [
+        ['petrol pump',    'fuel'],
+        ['bus station',    'bus_stop'],
+        ['parking',        'parking'],
+      ],
+      sensors: [
+        ['bank',           'bank'],
+        ['atm',            'atm'],
+        ['school',         'school'],
+        ['supermarket',    'supermarket'],
+        ['post office',    'post_office'],
+      ],
+    };
+    const allQueries: [string, string][] = activeLayer === 'all'
+      ? [...LAYER_QUERIES.emergency, ...LAYER_QUERIES.traffic, ...LAYER_QUERIES.sensors]
+      : (LAYER_QUERIES[activeLayer] ?? LAYER_QUERIES.emergency);
+
+    const RADIUS_KM = 15;
+    const haversineKm = (a: number, b: number, c: number, d: number) => {
+      const R = 6371, dl = (c - a) * Math.PI / 180, dn = (d - b) * Math.PI / 180;
+      const x = Math.sin(dl/2)**2 + Math.cos(a*Math.PI/180)*Math.cos(c*Math.PI/180)*Math.sin(dn/2)**2;
+      return R * 2 * Math.atan2(Math.sqrt(x), Math.sqrt(1-x));
     };
 
-    // For "all" layer, use 3 parallel sub-group queries for progressive rendering
-    // (instead of one giant 13-amenity combined query)
-    const groups = layer === 'all'
-      ? [
-          ["hospital", "clinic", "pharmacy", "fire_station", "police"],   // emergency
-          ["fuel", "bus_station", "parking"],                              // traffic
-          ["bank", "atm", "school", "post_office", "supermarket"],         // sensors
-        ]
-      : (AMENITY_GROUPS[layer] || AMENITY_GROUPS.emergency);
-
-    const AMENITY_TYPE: Record<string, string> = {
-      hospital: 'hospital', clinic: 'clinic', pharmacy: 'pharmacy',
-      fire_station: 'fire', police: 'police',
-      fuel: 'fuel', bus_station: 'bus_stop', parking: 'parking',
-      bank: 'bank', atm: 'atm', school: 'school',
-      post_office: 'post_office', supermarket: 'supermarket',
-    };
-
-    const MIRRORS = [
-      'https://overpass-api.de/api/interpreter',
-      'https://overpass.kumi.systems/api/interpreter',
-      'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
-    ];
-
-    const parseElements = (elements: any[]): MapMarker[] =>
-      elements.flatMap((el: any) => {
-        const tags = el.tags || {};
-        const amenity = tags.amenity || '';
-        if (!amenity) return [];
-        const elLat = el.lat ?? el.center?.lat;
-        const elLng = el.lon ?? el.center?.lon;
-        if (!elLat || !elLng) return [];
-        const dist = Math.round(Math.sqrt(
-          Math.pow((elLat - lat) * 111320, 2) +
-          Math.pow((elLng - lng) * 111320 * Math.cos(lat * Math.PI / 180), 2)
-        ));
-        const phone = tags.phone || tags['contact:phone'] || '';
-        const name = tags.name || tags['name:en'] ||
-          amenity.replace(/_/g, ' ').replace(/\b\w/g, (c: string) => c.toUpperCase());
-        return [{
-          id: `osm-direct-${el.id}-${amenity.slice(0, 6)}`,
-          type: AMENITY_TYPE[amenity] || 'place',
-          lat: Math.round(elLat * 1e6) / 1e6,
-          lng: Math.round(elLng * 1e6) / 1e6,
-          name,
-          status: `${(dist / 1000).toFixed(2)} km away${phone ? ` · ${phone}` : ''}`,
-        } as MapMarker];
-      });
-
-    const fetchGroup = async (amenities: string[]): Promise<MapMarker[]> => {
-      const parts = amenities.flatMap(a => [
-        `node["amenity"="${a}"](around:6000,${lat},${lng});`,
-        `way["amenity"="${a}"](around:6000,${lat},${lng});`,
-      ]);
-      const query = `[out:json][timeout:15];\n(\n  ${parts.join('\n  ')}\n);\nout center 25;`;
-      const body = `data=${encodeURIComponent(query)}`;
-
-      // Race all mirrors simultaneously — first non-empty response wins
-      const mirrorRequests = MIRRORS.map(async mirror => {
-        // Combine the per-mirror 12 s timeout with any external abort signal
-        const mirrorCtrl = new AbortController();
-        const timeoutId = setTimeout(() => mirrorCtrl.abort(), 8000);
-        if (signal) {
-          signal.addEventListener('abort', () => mirrorCtrl.abort(), { once: true });
-        }
-        try {
-          const resp = await fetch(mirror, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body,
-            signal: mirrorCtrl.signal,
-          });
-          if (!resp.ok) throw new Error(`${resp.status}`);
-          const json = await resp.json();
-          const markers = parseElements(json.elements || []);
-          if (markers.length === 0) throw new Error('empty');
-          return markers;
-        } finally {
-          clearTimeout(timeoutId);
-        }
-      });
-
-      // Race all mirrors — first successful one wins, others are ignored
-      let resolved = false;
-      return await new Promise<MapMarker[]>(resolve => {
-        let rejected = 0;
-        mirrorRequests.forEach(p =>
-          p.then(result => { if (!resolved) { resolved = true; resolve(result); } })
-           .catch(() => { rejected++; if (rejected === MIRRORS.length && !resolved) resolve([]); })
+    const fetchOne = async (keyword: string, markerType: string): Promise<MapMarker[]> => {
+      try {
+        const params = new URLSearchParams({
+          q: `${keyword} ${cityName}`,
+          format: 'json', limit: '15', addressdetails: '1',
+        });
+        const r = await fetch(
+          `https://nominatim.openstreetmap.org/search?${params}`,
+          { headers: { 'User-Agent': 'SmartCityDashboard/1.0' }, signal }
         );
-      });
+        if (!r.ok) return [];
+        const items: any[] = await r.json();
+        return items.flatMap(el => {
+          const elLat = parseFloat(el.lat), elLng = parseFloat(el.lon);
+          if (isNaN(elLat) || isNaN(elLng)) return [];
+          const dist = haversineKm(lat, lng, elLat, elLng);
+          if (dist > RADIUS_KM) return [];
+          const name = (el.display_name || '').split(',')[0].trim() || keyword;
+          return [{
+            id: `nom-direct-${el.place_id}-${markerType.slice(0,6)}`,
+            type: markerType, lat: elLat, lng: elLng, name,
+            status: `${dist.toFixed(2)} km away`,
+          } as MapMarker];
+        });
+      } catch { return []; }
     };
 
-    // Run all groups in parallel with progressive rendering via onGroupResult
     const seen = new Set<string>();
-    const allMarkers: MapMarker[] = [];
+    const all: MapMarker[] = [];
 
-    const groupPromises = groups.map(g =>
-      fetchGroup(g).then(groupMarkers => {
-        const fresh: MapMarker[] = [];
-        for (const m of groupMarkers) {
-          const key = `${m.name.slice(0, 20)}_${m.lat.toFixed(3)}_${m.lng.toFixed(3)}`;
-          if (!seen.has(key)) { seen.add(key); allMarkers.push(m); fresh.push(m); }
-        }
-        if (fresh.length > 0 && onGroupResult) {
-          onGroupResult(fresh);
-        }
-        return groupMarkers;
-      })
+    // Run all queries fully in parallel — each resolves independently
+    await Promise.all(
+      allQueries.map(([kw, mt]) =>
+        fetchOne(kw, mt).then(group => {
+          const fresh: MapMarker[] = [];
+          for (const m of group) {
+            const key = `${m.name.slice(0,20)}_${m.lat.toFixed(3)}_${m.lng.toFixed(3)}`;
+            if (!seen.has(key)) { seen.add(key); all.push(m); fresh.push(m); }
+          }
+          if (fresh.length > 0 && onGroupResult) onGroupResult(fresh);
+        })
+      )
     );
-
-    await Promise.allSettled(groupPromises);
-
-    return allMarkers.sort((a, b) => {
-      const da = parseFloat(a.status?.split(' ')[0] || '99');
-      const db2 = parseFloat(b.status?.split(' ')[0] || '99');
-      return da - db2;
-    });
+    return all;
   }, []);
 
   /* ── Core fetch logic ────────────────────────────────────────────────────── */
@@ -420,7 +376,7 @@ const CityMap: React.FC = () => {
     setPhase1Loading(true);
     try {
       const r = await authFetch(
-        `/api/map/db-markers?layer=${activeLayer}&lat=${lat}&lng=${lng}&radius=6000`,
+        `/api/map/db-markers?layer=${activeLayer}&lat=${lat}&lng=${lng}&radius=15000`,
         { signal: p1Ctrl.signal }
       );
       if (p1Seq !== p1SeqRef.current) return;
@@ -437,45 +393,60 @@ const CityMap: React.FC = () => {
     if (p2Seq !== p2SeqRef.current) return;
 
     // ═══════════════════════════════════════════════════════════════
-    // PHASE 2 — OSM facilities
-    // Strategy: race backend (fast when cached) against a 5 s timeout.
-    // If backend wins with data → use it.
-    // Otherwise → query Overpass directly from the browser.
-    // This eliminates the 20-25 s wait when Render's server IPs are
-    // blocked/rate-limited by Overpass.
+    // ═══════════════════════════════════════════════════════════════
+    // PHASE 2 — OSM facilities via Nominatim
+    // Strategy:
+    //   1. Try backend /api/map/markers (uses Nominatim server-side, cached).
+    //      Give it 4 s — cache hits return in <200 ms, fresh queries ~1-2 s.
+    //   2. If backend returns 0 markers or times out, query Nominatim
+    //      directly from the browser (same speed, no Overpass dependency).
     // ═══════════════════════════════════════════════════════════════
     setPhase2Loading(true);
     try {
-      // Try backend with a hard 2-second cap (cache hit returns in <100 ms)
+      // Resolve city name for the browser-direct fallback path
+      let cityName = 'Kolkata';
+      try {
+        const revParams = new URLSearchParams({ lat: String(lat), lon: String(lng), format: 'json' });
+        const revR = await fetch(`https://nominatim.openstreetmap.org/reverse?${revParams}`,
+          { headers: { 'User-Agent': 'SmartCityDashboard/1.0' }, signal: p2Ctrl.signal });
+        if (revR.ok) {
+          const addr = (await revR.json()).address || {};
+          cityName = addr.city || addr.town || addr.village || addr.state_district || cityName;
+        }
+      } catch { /* use default */ }
+
+      if (p2Seq !== p2SeqRef.current) return;
+
+      // Try backend with a 4-second cap
       let backendMarkers: MapMarker[] = [];
       try {
-        const backendTimeout = new Promise<null>(resolve => setTimeout(() => resolve(null), 2000));
+        const backendTimeout = new Promise<null>(resolve => setTimeout(() => resolve(null), 4000));
         const backendFetch = authFetch(
-          `/api/map/markers?layer=${activeLayer}&lat=${lat}&lng=${lng}&radius=6000`,
+          `/api/map/markers?layer=${activeLayer}&lat=${lat}&lng=${lng}&radius=15000`,
           { signal: p2Ctrl.signal }
         ).then(async r => {
           if (!r.ok) return [];
           const d = await r.json();
           return (d.markers || []) as MapMarker[];
         }).catch(() => []);
-
         const result = await Promise.race([backendFetch, backendTimeout]);
         if (p2Seq !== p2SeqRef.current) return;
         backendMarkers = result ?? [];
-      } catch { /* backend timed out or failed — fall through */ }
+      } catch { /* fall through to browser-direct */ }
 
       if (p2Seq !== p2SeqRef.current) return;
 
       if (backendMarkers.length > 0) {
-        // Backend cache hit — fast path
+        // Backend returned data — use it directly
         setMarkers(backendMarkers);
         setOsmLoaded(true);
       } else {
-        // Backend slow/blocked — query Overpass directly from browser
+        // Backend slow or returned 0 — query Nominatim directly from browser.
+        // Progressive rendering: each keyword group merges as it arrives.
         try {
-          const directMarkers = await fetchOverpassDirect(lat, lng, activeLayer, p2Ctrl.signal,
+          const directMarkers = await fetchNominatimDirect(
+            lat, lng, activeLayer, cityName, p2Ctrl.signal,
             (groupMarkers) => {
-              // Progressive rendering: merge each group's markers as it arrives
               if (p2Seq !== p2SeqRef.current) return;
               setMarkers(prev => {
                 const dbOnly = prev.filter(m =>
@@ -495,7 +466,6 @@ const CityMap: React.FC = () => {
           );
           if (p2Seq !== p2SeqRef.current) return;
           setMarkers(prev => {
-            // Keep DB markers (complaints, SOS, traffic), add OSM on top
             const dbOnly = prev.filter(m =>
               m.id.startsWith('em-') || m.id.startsWith('cmp-') || m.id.startsWith('ti-')
             );
@@ -518,7 +488,7 @@ const CityMap: React.FC = () => {
     } finally {
       if (p2Seq === p2SeqRef.current) setPhase2Loading(false);
     }
-  }, [authFetch, fetchOverpassDirect]);
+  }, [authFetch, fetchNominatimDirect]);
 
   // Refs so the poll interval always reads the current lat/lng/layer
   // without being listed as effect deps (which would restart the interval)
@@ -532,7 +502,6 @@ const CityMap: React.FC = () => {
   // Debounced trigger on location / layer change
   useEffect(() => {
     if (debounceRef.current) clearTimeout(debounceRef.current);
-    // 80 ms debounce — phase 1 is instant DB query, no need for 300 ms wait
     debounceRef.current = setTimeout(() => fetchAll(mapLat, mapLng, layer), 80);
     return () => { if (debounceRef.current) clearTimeout(debounceRef.current); };
   }, [mapLat, mapLng, layer, fetchAll]);
@@ -551,7 +520,7 @@ const CityMap: React.FC = () => {
         const lng = mapLngRef.current;
         const lyr = layerRef.current;
         const r = await authFetch(
-          `/api/map/db-markers?layer=${lyr}&lat=${lat}&lng=${lng}&radius=6000`
+          `/api/map/db-markers?layer=${lyr}&lat=${lat}&lng=${lng}&radius=15000`
         );
         if (!r.ok) return;
         const data = await r.json();
