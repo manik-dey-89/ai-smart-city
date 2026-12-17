@@ -63,8 +63,20 @@ const ROUTE_LABELS: Record<string, string> = {
 const sm  = (s: string) => STATUS_META[s] ?? { label: s.replace(/_/g,' '), color:'text-gray-400', bg:'bg-gray-500/10', border:'border-gray-500/20' };
 const pc  = (p: string) => p==='high'?'text-red-400':p==='medium'?'text-yellow-400':'text-green-400';
 const pb  = (p: string) => p==='high'?'bg-red-500/10 border-red-500/30':p==='medium'?'bg-yellow-500/10 border-yellow-500/30':'bg-green-500/10 border-green-500/30';
+// Parse as UTC (append Z if no timezone suffix) then display in IST
+const parseUTC = (iso: string): Date => {
+  if (!iso) return new Date(NaN);
+  if (/[Zz]$/.test(iso) || /[+-]\d{2}:\d{2}$/.test(iso)) return new Date(iso);
+  return new Date(iso + 'Z');
+};
 const fmt = (iso: string) => {
-  try { return new Date(iso).toLocaleString('en-IN',{day:'2-digit',month:'long',year:'numeric',hour:'2-digit',minute:'2-digit'}); }
+  try {
+    return parseUTC(iso).toLocaleString('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      day:'2-digit', month:'long', year:'numeric',
+      hour:'2-digit', minute:'2-digit',
+    });
+  }
   catch { return iso; }
 };
 

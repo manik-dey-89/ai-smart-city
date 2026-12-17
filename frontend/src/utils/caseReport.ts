@@ -56,9 +56,23 @@ const PRIORITY_COLORS: Record<string, string> = {
   low:    '#22c55e',
 };
 
+/**
+ * Parse an ISO datetime string as UTC regardless of whether it carries a
+ * timezone suffix. SQLite stores naive UTC datetimes; older API responses
+ * may omit the 'Z'. We normalise by appending 'Z' if no offset is present.
+ */
+function parseUTC(iso: string): Date {
+  if (!iso) return new Date(NaN);
+  // Already has timezone info (Z, +HH:MM, -HH:MM)
+  if (/[Zz]$/.test(iso) || /[+-]\d{2}:\d{2}$/.test(iso)) return new Date(iso);
+  // Naive string — treat as UTC
+  return new Date(iso + 'Z');
+}
+
 function fmtDate(iso: string) {
   try {
-    return new Date(iso).toLocaleString('en-IN', {
+    return parseUTC(iso).toLocaleString('en-IN', {
+      timeZone: 'Asia/Kolkata',
       day: '2-digit', month: 'long', year: 'numeric',
       hour: '2-digit', minute: '2-digit',
     });
@@ -67,7 +81,8 @@ function fmtDate(iso: string) {
 
 function fmtDateShort(iso: string) {
   try {
-    return new Date(iso).toLocaleString('en-IN', {
+    return parseUTC(iso).toLocaleString('en-IN', {
+      timeZone: 'Asia/Kolkata',
       day: '2-digit', month: 'short', year: 'numeric',
       hour: '2-digit', minute: '2-digit',
     });
@@ -78,7 +93,11 @@ export function generateCaseReportHTML(c: ReportComplaint, citizenView = true): 
   const priorityColor = PRIORITY_COLORS[c.priority] || '#f59e0b';
   const statusLabel   = STATUS_LABELS[c.status] || c.status.replace(/_/g, ' ');
   const routeLabel    = c.routed_to ? (ROUTE_LABELS[c.routed_to] || c.routed_to) : 'Pending Review';
-  const reportDate    = fmtDate(new Date().toISOString());
+  const reportDate    = new Date().toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit', month: 'long', year: 'numeric',
+    hour: '2-digit', minute: '2-digit',
+  });
   const filedDate     = fmtDate(c.created_at);
 
   const historyRows = (c.history || []).map((h, i) => `

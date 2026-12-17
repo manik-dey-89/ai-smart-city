@@ -520,6 +520,15 @@ const CityMap: React.FC = () => {
     }
   }, [authFetch, fetchOverpassDirect]);
 
+  // Refs so the poll interval always reads the current lat/lng/layer
+  // without being listed as effect deps (which would restart the interval)
+  const mapLatRef  = useRef(mapLat);
+  const mapLngRef  = useRef(mapLng);
+  const layerRef   = useRef(layer);
+  useEffect(() => { mapLatRef.current = mapLat; }, [mapLat]);
+  useEffect(() => { mapLngRef.current = mapLng; }, [mapLng]);
+  useEffect(() => { layerRef.current  = layer;  }, [layer]);
+
   // Debounced trigger on location / layer change
   useEffect(() => {
     if (debounceRef.current) clearTimeout(debounceRef.current);
@@ -527,6 +536,50 @@ const CityMap: React.FC = () => {
     debounceRef.current = setTimeout(() => fetchAll(mapLat, mapLng, layer), 80);
     return () => { if (debounceRef.current) clearTimeout(debounceRef.current); };
   }, [mapLat, mapLng, layer, fetchAll]);
+
+  /* ── Live DB-marker poll — syncs new complaints/emergencies instantly ──────
+   * Polls /api/map/db-markers every 15 s while the map is mounted.
+   * Only merges markers whose IDs are not already on the map — no flicker,
+   * no OSM disruption, no loading spinners.
+   * ─────────────────────────────────────────────────────────────────────── */
+  useEffect(() => {
+    const pollInterval = setInterval(async () => {
+      // Skip if a full fetch is already running
+      if (phase1Loading || phase2Loading) return;
+      try {
+        const lat = mapLatRef.current;
+        const lng = mapLngRef.current;
+        const lyr = layerRef.current;
+        const r = await authFetch(
+          `/api/map/db-markers?layer=${lyr}&lat=${lat}&lng=${lng}&radius=6000`
+        );
+        if (!r.ok) return;
+        const data = await r.json();
+        const fresh: MapMarker[] = data.markers || [];
+        if (fresh.length === 0) return;
+
+        setMarkers(prev => {
+          const existingIds = new Set(prev.map(m => m.id));
+          const newOnes = fresh.filter(m => !existingIds.has(m.id));
+          // Also update status of existing DB markers (e.g. resolved → remove)
+          const resolvedIds = new Set(
+            prev
+              .filter(m => m.id.startsWith('em-') || m.id.startsWith('cmp-') || m.id.startsWith('ti-'))
+              .map(m => m.id)
+              .filter(id => !fresh.some(f => f.id === id))
+          );
+          if (newOnes.length === 0 && resolvedIds.size === 0) return prev; // no change
+          const updated = prev
+            .filter(m => !resolvedIds.has(m.id))   // remove resolved DB markers
+            .concat(newOnes);                        // add genuinely new ones
+          return updated;
+        });
+      } catch { /* poll failure is non-critical */ }
+    }, 15000); // every 15 seconds
+
+    return () => clearInterval(pollInterval);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authFetch, phase1Loading, phase2Loading]);
 
   /* ── GPS ─────────────────────────────────────────────────────────────────── */
   const useGPS = useCallback(() => {

@@ -1,7 +1,21 @@
 from pydantic import BaseModel, EmailStr, Field
 from typing import Optional, List, Any
-from datetime import datetime
+from datetime import datetime, timezone
 from uuid import UUID
+
+
+def _utc_iso(dt: datetime | None) -> str | None:
+    """
+    Serialise a datetime to an ISO-8601 string that is unambiguously UTC.
+    SQLite stores naive datetimes (no tzinfo); we treat them as UTC and append
+    the 'Z' suffix so every browser/JS caller parses them correctly with
+    new Date(isoStr) instead of treating them as local time.
+    """
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
 # Base schema mixins
@@ -12,8 +26,15 @@ class BaseSchema(BaseModel):
     status: Optional[str] = None          # Optional — not every model has a status column
     created_by: Optional[str] = None
 
-    class Config:
-        from_attributes = True
+    model_config = {"from_attributes": True}
+
+    def model_post_init(self, __context: Any) -> None:
+        # Ensure created_at / updated_at carry UTC tzinfo so serialisation
+        # always emits the 'Z' suffix that browsers need to parse correctly.
+        if isinstance(self.created_at, datetime) and self.created_at.tzinfo is None:
+            object.__setattr__(self, 'created_at', self.created_at.replace(tzinfo=timezone.utc))
+        if isinstance(self.updated_at, datetime) and self.updated_at.tzinfo is None:
+            object.__setattr__(self, 'updated_at', self.updated_at.replace(tzinfo=timezone.utc))
 
 
 # Auth schemas
@@ -254,9 +275,6 @@ class ComplaintResponse(ComplaintBase, BaseSchema):
     images: List[Any] = []
     history: List[Any] = []        # ComplaintHistoryEntry dicts for full-page view
 
-    class Config:
-        from_attributes = True
-
 
 class ComplaintHistoryEntry(BaseModel):
     id: str
@@ -267,8 +285,12 @@ class ComplaintHistoryEntry(BaseModel):
     actor_username: Optional[str] = None
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = {"from_attributes": True}
+
+    def model_post_init(self, __context: Any) -> None:
+        # Stamp as UTC so browsers parse the ISO string correctly
+        if isinstance(self.created_at, datetime) and self.created_at.tzinfo is None:
+            object.__setattr__(self, 'created_at', self.created_at.replace(tzinfo=timezone.utc))
 
 
 class ComplaintTrackResponse(BaseModel):
