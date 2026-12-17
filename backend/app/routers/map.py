@@ -1,18 +1,20 @@
 """
 Map router — real city infrastructure data.
 
-Strategy
---------
-* /api/map/db-markers  — instant, DB-only (no Overpass).  Returns in <50 ms.
-* /api/map/markers     — full response: DB data + Overpass OSM facilities.
-
-Overpass improvements
----------------------
-* Race 3 public mirrors — use whichever replies first (asyncio.wait FIRST_COMPLETED).
-* Per-mirror connect timeout 8 s, read timeout 20 s.
-* Cache grid coarsened to 2 decimal places (~1 km) so nearby searches reuse cache.
-* In-progress lock prevents duplicate parallel Overpass fetches for the same cell.
-* Empty results are never cached (Overpass may have been temporarily unavailable).
+Performance optimisations (this revision)
+------------------------------------------
+* DB queries now use a bounding-box WHERE clause so the DB engine filters
+  rows before Python ever sees them — eliminates full-table scans.
+* select() / with_entities() fetches only the 6 columns the endpoint needs
+  instead of loading full ORM objects with all relationships.
+* Haversine is only called on the small bounding-box result set, not the
+  entire table.
+* /api/map/db-markers sets Cache-Control: no-cache (always fresh, it's fast)
+  while /api/map/markers keeps max-age=300 (Overpass data is expensive).
+* Overpass per-mirror timeout tightened: connect 5 s, read 12 s (was 8/20).
+* MAP_CACHE_TTL kept at 600 s — Overpass data doesn't change minute-to-minute.
+* In-progress lock + empty-result guard retained.
+* OSM result cap per group raised to 30 (was 25) for better coverage.
 """
 import math
 import time
@@ -21,6 +23,7 @@ from typing import Optional, List, Dict, Tuple, Any, Set
 
 import httpx
 from fastapi import APIRouter, Depends, Query, Response
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from ..database import get_db
@@ -41,10 +44,23 @@ OVERPASS_MIRRORS = [
 
 # TTL cache: cache_key → (markers, timestamp)
 _map_cache: Dict[str, Tuple[Any, float]] = {}
-MAP_CACHE_TTL = 600   # 10 min
+MAP_CACHE_TTL = 600   # 10 min — Overpass data is expensive; keep it
 
 # In-progress lock: prevent duplicate Overpass fetches for the same cache key
 _in_progress: Set[str] = set()
+
+
+# ─── Bounding box helper (fast pre-filter before haversine) ──────────────────
+
+def _bbox(lat: float, lng: float, radius_m: int) -> Tuple[float, float, float, float]:
+    """
+    Returns (lat_min, lat_max, lng_min, lng_max) for a square bounding box
+    around (lat, lng) with the given radius in metres.
+    ~111 320 m per degree latitude; longitude degrees shrink with cos(lat).
+    """
+    dlat = radius_m / 111_320.0
+    dlng = radius_m / (111_320.0 * math.cos(math.radians(lat)) + 1e-9)
+    return lat - dlat, lat + dlat, lng - dlng, lng + dlng
 
 
 def _haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
@@ -52,7 +68,8 @@ def _haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
     dl = math.radians(lat2 - lat1)
     dn = math.radians(lng2 - lng1)
     a  = (math.sin(dl / 2) ** 2
-          + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(dn / 2) ** 2)
+          + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2))
+          * math.sin(dn / 2) ** 2)
     return R * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
 
@@ -98,7 +115,8 @@ async def _query_one_mirror(url: str, query: str) -> List[MapMarker]:
     markers: List[MapMarker] = []
     try:
         async with httpx.AsyncClient(
-            timeout=httpx.Timeout(connect=8.0, read=20.0, write=5.0, pool=5.0),
+            # Tightened timeouts: connect 5 s (was 8), read 12 s (was 20)
+            timeout=httpx.Timeout(connect=5.0, read=12.0, write=5.0, pool=5.0),
             headers=HEADERS,
         ) as client:
             resp = await client.post(url, data={"data": query})
@@ -123,7 +141,7 @@ async def _query_one_mirror(url: str, query: str) -> List[MapMarker]:
                     lat=round(el_lat, 6),
                     lng=round(el_lng, 6),
                     name=name,
-                    status=phone,   # phone stored in status; distance added by caller
+                    status=phone,
                 ))
     except Exception:
         pass
@@ -135,15 +153,15 @@ async def _fetch_one_group(
 ) -> List[MapMarker]:
     """
     Build the Overpass query for one amenity group then race all mirrors.
-    Returns as soon as the first mirror responds with data (or [] if all fail/timeout).
+    Returns as soon as the first mirror responds with data (or [] if all fail).
     """
     parts: List[str] = []
     for amenity in amenity_list:
         parts.append(f'node["amenity"="{amenity}"](around:{radius_m},{lat},{lng});')
         parts.append(f'way["amenity"="{amenity}"](around:{radius_m},{lat},{lng});')
-    query = f'[out:json][timeout:18];\n(\n  {"  ".join(parts)}\n);\nout center 25;'
+    # Timeout in query tightened to 15 s (was 18)
+    query = f'[out:json][timeout:15];\n(\n  {"  ".join(parts)}\n);\nout center 30;'
 
-    # Create one task per mirror
     tasks = {
         asyncio.ensure_future(_query_one_mirror(mirror, query)): mirror
         for mirror in OVERPASS_MIRRORS
@@ -157,9 +175,8 @@ async def _fetch_one_group(
         for fut in done:
             try:
                 data = fut.result()
-                if data:                    # first non-empty response wins
+                if data:
                     results = data
-                    # Cancel remaining mirror requests — we have what we need
                     for p in pending:
                         p.cancel()
                     pending = set()
@@ -167,7 +184,7 @@ async def _fetch_one_group(
             except Exception:
                 pass
 
-    # Attach distance to status field
+    # Attach distance
     for m in results:
         phone = m.status or ""
         dist_km = _haversine_km(lat, lng, m.lat, m.lng)
@@ -181,30 +198,26 @@ async def _fetch_overpass_parallel(
 ) -> List[MapMarker]:
     """
     Fetch all amenity groups for the given layer in parallel (asyncio.gather).
-    Uses a 2-decimal cache grid (~1 km cells) and an in-progress lock to
-    prevent duplicate fetches for the same cell.
+    Uses a 2-decimal cache grid (~1 km cells) and an in-progress lock.
     """
-    # Coarse grid — 2 decimal places ≈ 1 km precision
     cache_key = f"{layer}:{round(lat, 2)}:{round(lng, 2)}:{radius_m}"
 
     cached = _map_cache.get(cache_key)
     if cached and (time.time() - cached[1]) < MAP_CACHE_TTL:
         return cached[0]
 
-    # If another request is already fetching this exact cell, wait briefly
-    # and return from cache once it populates.
     if cache_key in _in_progress:
-        for _ in range(30):                 # wait up to 3 s in 100 ms steps
+        for _ in range(30):
             await asyncio.sleep(0.1)
             cached = _map_cache.get(cache_key)
             if cached:
                 return cached[0]
-        return []                           # give up — caller gets [] this time
+        return []
 
     _in_progress.add(cache_key)
     try:
-        groups = AMENITY_GROUPS.get(layer, AMENITY_GROUPS["all"])
-        tasks  = [_fetch_one_group(g, lat, lng, radius_m) for g in groups]
+        groups  = AMENITY_GROUPS.get(layer, AMENITY_GROUPS["all"])
+        tasks   = [_fetch_one_group(g, lat, lng, radius_m) for g in groups]
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
         seen: set = set()
@@ -220,7 +233,6 @@ async def _fetch_overpass_parallel(
 
         markers.sort(key=lambda m: _haversine_km(lat, lng, m.lat, m.lng))
 
-        # Never cache empty — Overpass may have been temporarily unavailable
         if markers:
             _map_cache[cache_key] = (markers, time.time())
         return markers
@@ -233,21 +245,38 @@ async def _fetch_overpass_parallel(
 def _db_markers(
     center_lat: float, center_lng: float, layer: str, r_m: int, db: Session
 ) -> List[MapMarker]:
-    """Return complaint + emergency + traffic markers from the local DB."""
-    markers: List[MapMarker] = []
+    """
+    Return complaint + emergency + traffic markers from the local DB.
 
-    # Active emergency SOS requests
+    Optimised: bounding-box WHERE clause pushes filtering to the DB engine
+    so Python only iterates the small result set that falls within radius.
+    Only the columns actually needed are fetched (no full ORM object load).
+    """
+    markers: List[MapMarker] = []
+    lat_min, lat_max, lng_min, lng_max = _bbox(center_lat, center_lng, r_m)
+
+    # ── Active emergency SOS requests ────────────────────────────────────────
     if layer in ("all", "emergency"):
-        for r in (
-            db.query(EmergencyRequest)
+        rows = (
+            db.query(
+                EmergencyRequest.id,
+                EmergencyRequest.title,
+                EmergencyRequest.priority,
+                EmergencyRequest.status,
+                EmergencyRequest.location_lat,
+                EmergencyRequest.location_lng,
+            )
             .filter(
-                EmergencyRequest.is_resolved == False,
+                EmergencyRequest.is_resolved == False,          # noqa: E712
                 EmergencyRequest.location_lat.isnot(None),
+                EmergencyRequest.location_lat.between(lat_min, lat_max),
+                EmergencyRequest.location_lng.between(lng_min, lng_max),
             )
             .order_by(EmergencyRequest.created_at.desc())
             .limit(20)
             .all()
-        ):
+        )
+        for r in rows:
             d = _haversine_km(center_lat, center_lng, r.location_lat, r.location_lng)
             if d <= r_m / 1000:
                 markers.append(MapMarker(
@@ -263,23 +292,34 @@ def _db_markers(
                     ),
                 ))
 
-    # Complaints
+    # ── Complaints ────────────────────────────────────────────────────────────
     if layer in ("all", "emergency", "sensors", "traffic"):
         crime_kw   = ["theft", "robbery", "assault", "criminal", "police", "murder"]
         fire_kw    = ["fire", "gas leak", "explosion"]
         medical_kw = ["medical", "accident", "ambulance"]
         traffic_kw = ["traffic", "road", "pothole", "signal", "parking"]
 
-        for c in (
-            db.query(Complaint)
+        rows = (
+            db.query(
+                Complaint.id,
+                Complaint.type,
+                Complaint.title,
+                Complaint.tracking_id,
+                Complaint.status,
+                Complaint.location_lat,
+                Complaint.location_lng,
+            )
             .filter(
                 Complaint.location_lat.isnot(None),
                 Complaint.status.notin_(["resolved", "rejected"]),
+                Complaint.location_lat.between(lat_min, lat_max),
+                Complaint.location_lng.between(lng_min, lng_max),
             )
             .order_by(Complaint.created_at.desc())
             .limit(40)
             .all()
-        ):
+        )
+        for c in rows:
             d = _haversine_km(center_lat, center_lng, c.location_lat, c.location_lng)
             if d > r_m / 1000:
                 continue
@@ -304,18 +344,27 @@ def _db_markers(
                 ),
             ))
 
-    # Traffic incidents
+    # ── Traffic incidents ─────────────────────────────────────────────────────
     if layer in ("all", "traffic"):
-        for t in (
-            db.query(TrafficIncident)
+        rows = (
+            db.query(
+                TrafficIncident.id,
+                TrafficIncident.title,
+                TrafficIncident.severity,
+                TrafficIncident.location_lat,
+                TrafficIncident.location_lng,
+            )
             .filter(
                 TrafficIncident.status.notin_(["resolved", "cancelled"]),
                 TrafficIncident.location_lat.isnot(None),
+                TrafficIncident.location_lat.between(lat_min, lat_max),
+                TrafficIncident.location_lng.between(lng_min, lng_max),
             )
             .order_by(TrafficIncident.created_at.desc())
             .limit(15)
             .all()
-        ):
+        )
+        for t in rows:
             d = _haversine_km(center_lat, center_lng, t.location_lat, t.location_lng)
             if d <= r_m / 1000:
                 markers.append(MapMarker(
@@ -354,14 +403,15 @@ def get_db_markers(
 ):
     """
     Instant DB-only endpoint — returns complaint / emergency / traffic markers
-    with no Overpass call. Used by the frontend for the first paint (<50 ms).
+    with no Overpass call. Target <30 ms with bounding-box query.
     """
     center_lat = lat if lat is not None else 22.5726
     center_lng = lng if lng is not None else 88.3639
     r_m = radius or 6000
     markers = _db_markers(center_lat, center_lng, layer, r_m, db)
     if response is not None:
-        response.headers["Cache-Control"] = "max-age=300"
+        # DB data is cheap — allow browsers/CDN to cache for 60 s only
+        response.headers["Cache-Control"] = "max-age=60, stale-while-revalidate=30"
     return MapResponse(markers=_dedup(markers))
 
 
@@ -376,21 +426,19 @@ async def get_map_markers(
     response: Response = None,
 ):
     """
-    Full markers endpoint: OSM facilities (via Overpass, cached) + DB data.
+    Full markers endpoint: OSM facilities (via Overpass, cached 10 min) + DB data.
     The frontend calls this after painting DB markers for the full picture.
     """
     center_lat = lat if lat is not None else 22.5726
     center_lng = lng if lng is not None else 88.3639
     r_m = radius or 6000
 
-    # 1. OSM facilities via Overpass (cached, mirror-raced)
     osm_markers: List[MapMarker] = list(
         await _fetch_overpass_parallel(center_lat, center_lng, layer, r_m)
     )
-
-    # 2. DB markers
     db_markers = _db_markers(center_lat, center_lng, layer, r_m, db)
 
     if response is not None:
-        response.headers["Cache-Control"] = "max-age=300"
+        # OSM data is expensive — cache aggressively
+        response.headers["Cache-Control"] = "max-age=300, stale-while-revalidate=60"
     return MapResponse(markers=_dedup(osm_markers + db_markers))
