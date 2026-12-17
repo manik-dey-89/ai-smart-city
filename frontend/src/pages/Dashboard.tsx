@@ -5,7 +5,7 @@ import {
   FiSearch, FiMapPin, FiLoader, FiAlertCircle, FiRefreshCw,
   FiSun, FiCloud, FiCloudRain, FiCloudLightning, FiCloudSnow,
   FiWind, FiDroplet, FiTruck, FiArrowRight, FiThermometer,
-  FiMessageSquare, FiBell, FiZap,
+  FiMessageSquare, FiBell, FiZap, FiActivity,
 } from 'react-icons/fi';
 import { useLocation as useLocCtx } from '../contexts/LocationContext';
 import { useAuth } from '../contexts/AuthContext';
@@ -84,6 +84,53 @@ function trafficTag(status: string): { label: string; color: string } {
     default:              return { label: 'N/A',  color: 'bg-gray-500/10 text-gray-500 border border-gray-500/20' };
   }
 }
+function waterStatusInfo(status: string | null | undefined): {
+  label: string; sub: string; color: string; tagLabel: string; tagColor: string; icon: React.ElementType;
+} {
+  const s = (status ?? '').toLowerCase().trim();
+  if (!s || s === 'source not connected' || s === 'unavailable' || s === 'n/a') {
+    return {
+      label: 'No Data', sub: 'Sensor offline',
+      color: 'text-gray-500', icon: FiDroplet,
+      tagLabel: 'Offline', tagColor: 'bg-gray-500/10 text-gray-400 border border-gray-500/20',
+    };
+  }
+  if (s.includes('flood') || s.includes('critical') || s.includes('danger')) {
+    return {
+      label: status!, sub: 'Flood risk — take action',
+      color: 'text-red-400', icon: FiAlertCircle,
+      tagLabel: 'Alert', tagColor: 'bg-red-500/10 text-red-400 border border-red-500/20',
+    };
+  }
+  if (s.includes('high') || s.includes('warning') || s.includes('caution')) {
+    return {
+      label: status!, sub: 'Water level elevated',
+      color: 'text-orange-400', icon: FiActivity,
+      tagLabel: 'Warning', tagColor: 'bg-orange-500/10 text-orange-400 border border-orange-500/20',
+    };
+  }
+  if (s.includes('moderate') || s.includes('medium')) {
+    return {
+      label: status!, sub: 'Within safe range',
+      color: 'text-yellow-400', icon: FiDroplet,
+      tagLabel: 'Live', tagColor: 'bg-yellow-500/10 text-yellow-400 border border-yellow-500/20',
+    };
+  }
+  if (s.includes('normal') || s.includes('safe') || s.includes('low') || s.includes('clear') || s.includes('ok')) {
+    return {
+      label: status!, sub: 'Water levels normal',
+      color: 'text-cyan-400', icon: FiDroplet,
+      tagLabel: 'Live', tagColor: 'bg-cyan-500/10 text-cyan-400 border border-cyan-500/20',
+    };
+  }
+  // Any other non-empty value
+  return {
+    label: status!, sub: 'Water / Flood monitor',
+    color: 'text-cyan-400', icon: FiDroplet,
+    tagLabel: 'Live', tagColor: 'bg-cyan-500/10 text-cyan-400 border border-cyan-500/20',
+  };
+}
+
 function fmtTime(iso: string) {
   try { return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); }
   catch { return iso; }
@@ -152,8 +199,10 @@ const SummaryCard: React.FC<{
       )}
     </div>
     <div>
-      <p className={`text-3xl font-extrabold ${badge ?? 'text-white'}`}>{value}</p>
-      <p className="text-xs text-gray-500 mt-0.5">{sub}</p>
+      <p className={`font-extrabold truncate leading-tight ${
+        value.length > 10 ? 'text-xl' : value.length > 7 ? 'text-2xl' : 'text-3xl'
+      } ${badge ?? 'text-white'}`}>{value}</p>
+      <p className="text-xs text-gray-500 mt-0.5 truncate">{sub}</p>
     </div>
     <div className="flex items-center justify-between">
       <p className="text-sm text-gray-400 font-medium">{title}</p>
@@ -315,13 +364,19 @@ const Dashboard: React.FC = () => {
                 tag={trafficTag(data.traffic_status ?? '').label}
                 tagColor={trafficTag(data.traffic_status ?? '').color}
               />
-              <SummaryCard
-                title="Water / Flood" to="/water-flood"
-                value="—"
-                sub="Source not connected"
-                icon={FiDroplet} iconColor="text-gray-500"
-                tag="Unavailable" tagColor="bg-gray-500/10 text-gray-500 border border-gray-500/20"
-              />
+              {(() => {
+                const wInfo = waterStatusInfo(data.water_status);
+                return (
+                  <SummaryCard
+                    title="Water / Flood" to="/water-flood"
+                    value={wInfo.label}
+                    sub={wInfo.sub}
+                    icon={wInfo.icon} iconColor={wInfo.color}
+                    badge={wInfo.color}
+                    tag={wInfo.tagLabel} tagColor={wInfo.tagColor}
+                  />
+                );
+              })()}
             </div>
 
             {/* ── Row 2: Weather strip + AQI strip ── */}
