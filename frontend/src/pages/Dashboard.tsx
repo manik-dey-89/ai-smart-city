@@ -9,6 +9,7 @@ import {
 } from 'react-icons/fi';
 import { useLocation as useLocCtx } from '../contexts/LocationContext';
 import { useAuth } from '../contexts/AuthContext';
+import { useRBAC } from '../hooks/useRBAC';
 
 // ─── Recent Activity types ────────────────────────────────────────────────────
 interface ActivityComplaint {
@@ -215,9 +216,21 @@ const SummaryCard: React.FC<{
 );
 
 // ─── Dashboard ────────────────────────────────────────────────────────────────
+const DASHBOARD_TITLES: Record<string, string> = {
+  citizen:         'Citizen Dashboard',
+  police:          'Police Dashboard',
+  emergency:       'Emergency Founder Dashboard',
+  traffic_officer: 'Traffic Dashboard',
+  admin:           'Admin Dashboard',
+  city_admin:      'Admin Dashboard',
+  super_admin:     'Admin Dashboard',
+  fire_service:    'Fire Service Dashboard',
+};
+
 const Dashboard: React.FC = () => {
   const { data, loading, error, locationMode, searchLocation, searchLocationAuto, setAutoMode, clearError } = useLocCtx();
   const { user, authFetch } = useAuth();
+  const { userRole } = useRBAC();
   const [initialDone, setInitialDone] = useState(false);
   const [activity, setActivity] = useState<ActivityData | null>(null);
   const [activityLoading, setActivityLoading] = useState(false);
@@ -258,7 +271,9 @@ const Dashboard: React.FC = () => {
       {/* ── Header ── */}
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-extrabold text-white">Citizen Dashboard</h1>
+          <h1 className="text-2xl font-extrabold text-white">
+                {DASHBOARD_TITLES[userRole] ?? 'Dashboard'}
+              </h1>
           {loc ? (
             <div className="flex items-center gap-1.5 mt-1 text-sm">
               <FiMapPin size={13} className="text-cyan-400" />
