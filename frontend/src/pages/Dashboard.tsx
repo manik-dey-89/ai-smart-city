@@ -220,7 +220,7 @@ const DASHBOARD_TITLES: Record<string, string> = {
   citizen:         'Citizen Dashboard',
   police:          'Police Dashboard',
   emergency:       'Emergency Founder Dashboard',
-  traffic_officer: 'Traffic Dashboard',
+  traffic_officer: 'Traffic Officer Dashboard',
   admin:           'Admin Dashboard',
   city_admin:      'Admin Dashboard',
   super_admin:     'Admin Dashboard',
