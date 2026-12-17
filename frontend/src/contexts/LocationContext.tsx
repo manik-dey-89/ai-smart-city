@@ -4,7 +4,7 @@
  * Shared city/location state for all citizen pages.
  * When a citizen searches a city, every subscribed page updates automatically.
  */
-import React, { createContext, useContext, useState, useCallback, useRef, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useCallback, useRef, useEffect, ReactNode } from 'react';
 import { useAuth } from './AuthContext';
 
 export interface LocationInfo {
@@ -196,6 +196,28 @@ export const LocationProvider: React.FC<{ children: ReactNode }> = ({ children }
   const [error, setError]           = useState('');
   const [locationMode, setLocationMode] = useState<'auto' | 'manual'>('auto');
 
+  // ── One-time cache purge on mount ─────────────────────────────────────────
+  // Wipes any cached city_data entries that contain bad AQI or water status
+  // so users on the deployed site don't keep seeing stale N/A data.
+  useEffect(() => {
+    try {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (!key?.startsWith('city_data_')) continue;
+        const raw = localStorage.getItem(key);
+        if (!raw) continue;
+        const { data: cached } = JSON.parse(raw);
+        const badAqi = !cached?.aqi?.aqi_us ||
+          cached?.aqi?.aqi_category?.toLowerCase().includes('unavailable');
+        const badWater = !cached?.water_status ||
+          cached.water_status.toLowerCase().includes('source not connected');
+        if (badAqi || badWater) keysToRemove.push(key);
+      }
+      keysToRemove.forEach(k => localStorage.removeItem(k));
+    } catch { /* ignore */ }
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Ref mirrors locationMode so callbacks can read it without stale closures
   const locationModeRef = useRef<'auto' | 'manual'>('auto');
   const updateMode = (m: 'auto' | 'manual') => {
@@ -207,15 +229,23 @@ export const LocationProvider: React.FC<{ children: ReactNode }> = ({ children }
     if (!query.trim() || query.trim().length < 2) return;
 
     // ── Frontend cache: restore from localStorage if data is <10 min old ──
+    // Only use cache if it contains real AQI data (not stale N/A from old bug)
     const cacheKey = `city_data_${query.trim().toLowerCase()}`;
     try {
       const raw = localStorage.getItem(cacheKey);
       if (raw) {
         const { data: cached, ts } = JSON.parse(raw);
-        if (Date.now() - ts < 10 * 60 * 1000) {   // 10 min TTL
+        const fresh = Date.now() - ts < 10 * 60 * 1000;
+        const hasRealAqi = cached?.aqi?.aqi_us != null &&
+          !cached?.aqi?.aqi_category?.toLowerCase().includes('unavailable');
+        const hasRealWater = cached?.water_status &&
+          !cached.water_status.toLowerCase().includes('source not connected');
+        if (fresh && hasRealAqi && hasRealWater) {
           setData(cached);
           return;
         }
+        // Cache is stale or has bad data — purge it so we fetch fresh
+        localStorage.removeItem(cacheKey);
       }
     } catch { /* corrupt cache — ignore */ }
 
@@ -277,8 +307,12 @@ export const LocationProvider: React.FC<{ children: ReactNode }> = ({ children }
       setData(finalData);
       try {
         localStorage.setItem('last_city', query.trim());
-        // Only cache if AQI actually has real data
-        if (finalData.aqi?.aqi_us != null) {
+        // Only cache if both AQI and water status have real data
+        const aqiReady = finalData.aqi?.aqi_us != null &&
+          !finalData.aqi?.aqi_category?.toLowerCase().includes('unavailable');
+        const waterReady = finalData.water_status &&
+          !finalData.water_status.toLowerCase().includes('source not connected');
+        if (aqiReady && waterReady) {
           localStorage.setItem(cacheKey, JSON.stringify({ data: finalData, ts: Date.now() }));
         }
       } catch { /* storage full — ignore */ }
