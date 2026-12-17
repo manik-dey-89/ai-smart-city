@@ -84,6 +84,70 @@ const WMO_CODES: Record<number, string> = {
 };
 const wmoDesc = (code: number) => WMO_CODES[code] ?? 'Partly Cloudy';
 
+// ── Derive water/flood status from precipitation + weather code ───────────────
+function deriveWaterStatus(precip: number, condCode: number, precipSum7d: number): string {
+  // condCode: 65/82 = heavy rain, 95-99 = thunderstorm
+  const heavyRain = [65, 82, 86, 95, 96, 99];
+  const modRain   = [61, 63, 80, 81];
+  if (heavyRain.includes(condCode) || precip >= 10 || precipSum7d >= 50) return 'Flood Risk';
+  if (modRain.includes(condCode)   || precip >= 3  || precipSum7d >= 20) return 'High Level';
+  if (precip > 0 || precipSum7d >= 5) return 'Moderate';
+  return 'Normal';
+}
+
+// ── Fetch AQI directly from Open-Meteo AQ (browser → API, CORS enabled) ──────
+async function fetchAQIDirect(lat: number, lng: number): Promise<Partial<AQIData> | null> {
+  try {
+    const params = new URLSearchParams({
+      latitude: String(lat), longitude: String(lng),
+      current: 'pm2_5,pm10,nitrogen_dioxide,ozone,carbon_monoxide,sulphur_dioxide',
+      timezone: 'auto',
+    });
+    const r = await fetch(
+      `https://air-quality-api.open-meteo.com/v1/air-quality?${params}`,
+      { signal: AbortSignal.timeout(15000) }
+    );
+    if (!r.ok) return null;
+    const d = await r.json();
+    const cur = d.current ?? {};
+
+    const pm25 = cur.pm2_5   != null ? Math.round(cur.pm2_5   * 100) / 100 : null;
+    const pm10 = cur.pm10    != null ? Math.round(cur.pm10    * 100) / 100 : null;
+    const no2  = cur.nitrogen_dioxide != null ? Math.round(cur.nitrogen_dioxide * 100) / 100 : null;
+    const o3   = cur.ozone   != null ? Math.round(cur.ozone   * 100) / 100 : null;
+    const so2  = cur.sulphur_dioxide  != null ? Math.round(cur.sulphur_dioxide  * 100) / 100 : null;
+    const co   = cur.carbon_monoxide  != null ? Math.round((cur.carbon_monoxide / 1.145) * 100) / 100 : null;
+
+    // EPA PM2.5 → US AQI
+    let aqi_us: number | null = null;
+    if (pm25 != null) {
+      const bp: [number, number, number, number][] = [
+        [0,    12.0,    0,  50], [12.1,  35.4,  51, 100],
+        [35.5,  55.4, 101, 150], [55.5, 150.4, 151, 200],
+        [150.5,250.4, 201, 300], [250.5,350.4, 301, 400],
+        [350.5,500.4, 401, 500],
+      ];
+      for (const [blo, bhi, ilo, ihi] of bp) {
+        if (pm25 >= blo && pm25 <= bhi) {
+          aqi_us = Math.round((ihi - ilo) / (bhi - blo) * (pm25 - blo) + ilo);
+          break;
+        }
+      }
+      if (aqi_us == null) aqi_us = 500;
+    }
+
+    const categories = [
+      [50,  'Good'], [100, 'Moderate'], [150, 'Unhealthy for Sensitive Groups'],
+      [200, 'Unhealthy'], [300, 'Very Unhealthy'], [Infinity, 'Hazardous'],
+    ] as [number, string][];
+    const aqi_category = aqi_us != null
+      ? (categories.find(([limit]) => aqi_us! <= limit)?.[1] ?? 'Hazardous')
+      : 'N/A';
+
+    return { aqi_us, aqi_category, pm25, pm10, no2, o3, co, so2, last_updated: new Date().toISOString() };
+  } catch { return null; }
+}
+
 // ── Fetch weather directly from Open-Meteo (browser → API, no backend) ───────
 async function fetchWeatherDirect(lat: number, lng: number): Promise<{ weather: CurrentWeather; forecast: ForecastDay[] } | null> {
   try {
@@ -174,20 +238,49 @@ export const LocationProvider: React.FC<{ children: ReactNode }> = ({ children }
       }
       const json: CitizenData = await res.json();
 
-      // If backend returned placeholder weather (Open-Meteo timed out server-side),
-      // fetch weather directly from browser → Open-Meteo has CORS enabled.
+      // ── Fallback 1: Weather direct from browser if backend timed out ──────
       let finalData = json;
       if (!json.weather || json.weather.condition === 'Data unavailable' || json.weather.temp === 0 && json.weather.humidity === 0) {
         const direct = await fetchWeatherDirect(json.location.lat, json.location.lng);
         if (direct) {
-          finalData = { ...json, weather: direct.weather, forecast: direct.forecast };
+          finalData = { ...finalData, weather: direct.weather, forecast: direct.forecast };
         }
+      }
+
+      // ── Fallback 2: AQI direct from browser if backend returned N/A ───────
+      const aqiBad = !finalData.aqi?.aqi_us
+        || finalData.aqi.aqi_category?.toLowerCase().includes('unavailable')
+        || finalData.aqi.aqi_category?.toLowerCase().includes('temporarily');
+      if (aqiBad) {
+        const directAqi = await fetchAQIDirect(finalData.location.lat, finalData.location.lng);
+        if (directAqi && directAqi.aqi_us != null) {
+          finalData = { ...finalData, aqi: { ...finalData.aqi, ...directAqi } as CitizenData['aqi'] };
+        }
+      }
+
+      // ── Fallback 3: Derive water status from precipitation if offline ──────
+      const waterBad = !finalData.water_status
+        || finalData.water_status.toLowerCase().includes('source not connected')
+        || finalData.water_status.toLowerCase().includes('unavailable');
+      if (waterBad && finalData.weather) {
+        const precipSum7d = finalData.forecast?.reduce((s, d) => s + (d.precipitation_sum ?? 0), 0) ?? 0;
+        finalData = {
+          ...finalData,
+          water_status: deriveWaterStatus(
+            finalData.weather.precipitation,
+            finalData.weather.condition_code,
+            precipSum7d,
+          ),
+        };
       }
 
       setData(finalData);
       try {
         localStorage.setItem('last_city', query.trim());
-        localStorage.setItem(cacheKey, JSON.stringify({ data: finalData, ts: Date.now() }));
+        // Only cache if AQI actually has real data
+        if (finalData.aqi?.aqi_us != null) {
+          localStorage.setItem(cacheKey, JSON.stringify({ data: finalData, ts: Date.now() }));
+        }
       } catch { /* storage full — ignore */ }
     } catch (e) {
       if (e instanceof TypeError && e.message.includes('fetch')) {

@@ -342,14 +342,24 @@ const Dashboard: React.FC = () => {
                 icon={WIcon} iconColor={wColor}
                 tag="Live" tagColor="bg-green-500/10 text-green-400 border border-green-500/20"
               />
-              <SummaryCard
-                title="Air Quality" to="/air-quality"
-                value={aqi?.aqi_us != null ? String(Math.round(aqi.aqi_us)) : 'N/A'}
-                sub={aqi?.aqi_category ?? '—'}
-                icon={FiWind} iconColor={aqiColor(aqi?.aqi_us ?? null)}
-                badge={aqiColor(aqi?.aqi_us ?? null)}
-                tag="Live" tagColor="bg-green-500/10 text-green-400 border border-green-500/20"
-              />
+              {(() => {
+                const aqiOk = aqi?.aqi_us != null &&
+                  !aqi?.aqi_category?.toLowerCase().includes('unavailable');
+                return (
+                  <SummaryCard
+                    title="Air Quality" to="/air-quality"
+                    value={aqiOk ? String(Math.round(aqi!.aqi_us!)) : '—'}
+                    sub={aqiOk ? (aqi?.aqi_category ?? '—') : 'Fetching data…'}
+                    icon={FiWind}
+                    iconColor={aqiOk ? aqiColor(aqi?.aqi_us ?? null) : 'text-gray-400'}
+                    badge={aqiOk ? aqiColor(aqi?.aqi_us ?? null) : 'text-gray-400'}
+                    tag={aqiOk ? 'Live' : 'Loading'}
+                    tagColor={aqiOk
+                      ? 'bg-green-500/10 text-green-400 border border-green-500/20'
+                      : 'bg-gray-500/10 text-gray-400 border border-gray-500/20'}
+                  />
+                );
+              })()}
               <SummaryCard
                 title="Traffic" to="/traffic"
                 value={data.traffic_status && data.traffic_status !== 'Source not connected'
@@ -418,31 +428,48 @@ const Dashboard: React.FC = () => {
                     Full details <FiArrowRight size={11} />
                   </Link>
                 </div>
-                <div className="flex items-center gap-5">
-                  <div className={`text-5xl font-extrabold ${aqiColor(aqi?.aqi_us ?? null)}`}>
-                    {aqi?.aqi_us != null ? Math.round(aqi.aqi_us) : 'N/A'}
-                  </div>
-                  <div>
-                    <p className={`text-base font-bold ${aqiColor(aqi?.aqi_us ?? null)}`}>
-                      {aqi?.aqi_category}
-                    </p>
-                    <p className="text-xs text-gray-500 mt-1">
-                      PM2.5: {aqi?.pm25 != null ? `${aqi.pm25.toFixed(1)} µg/m³` : 'N/A'}<br />
-                      PM10:  {aqi?.pm10 != null ? `${aqi.pm10.toFixed(1)} µg/m³` : 'N/A'}
-                    </p>
-                  </div>
-                </div>
-                {aqi?.aqi_us != null && (
-                  <div className="mt-4 h-2 rounded-full bg-white/10 overflow-hidden">
-                    <div className="h-full rounded-full transition-all duration-700"
-                      style={{
-                        width: `${Math.min((aqi.aqi_us / 300) * 100, 100)}%`,
-                        background: aqi.aqi_us <= 50 ? '#4ade80'
-                          : aqi.aqi_us <= 100 ? '#facc15'
-                          : aqi.aqi_us <= 150 ? '#fb923c' : '#f87171',
-                      }} />
-                  </div>
-                )}
+                {(() => {
+                  const aqiOk = aqi?.aqi_us != null &&
+                    !aqi?.aqi_category?.toLowerCase().includes('unavailable');
+                  if (!aqiOk) {
+                    return (
+                      <div className="flex items-center gap-4 py-2">
+                        <FiLoader size={22} className="animate-spin text-cyan-400 shrink-0" />
+                        <div>
+                          <p className="text-sm text-gray-300 font-medium">Fetching air quality data…</p>
+                          <p className="text-xs text-gray-500 mt-0.5">Open-Meteo AQ · Retrying in background</p>
+                        </div>
+                      </div>
+                    );
+                  }
+                  return (
+                    <>
+                      <div className="flex items-center gap-5">
+                        <div className={`text-5xl font-extrabold ${aqiColor(aqi!.aqi_us ?? null)}`}>
+                          {Math.round(aqi!.aqi_us!)}
+                        </div>
+                        <div>
+                          <p className={`text-base font-bold ${aqiColor(aqi!.aqi_us ?? null)}`}>
+                            {aqi!.aqi_category}
+                          </p>
+                          <p className="text-xs text-gray-500 mt-1">
+                            PM2.5: {aqi!.pm25 != null ? `${aqi!.pm25.toFixed(1)} µg/m³` : 'N/A'}<br />
+                            PM10:  {aqi!.pm10 != null ? `${aqi!.pm10.toFixed(1)} µg/m³` : 'N/A'}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="mt-4 h-2 rounded-full bg-white/10 overflow-hidden">
+                        <div className="h-full rounded-full transition-all duration-700"
+                          style={{
+                            width: `${Math.min((aqi!.aqi_us! / 300) * 100, 100)}%`,
+                            background: aqi!.aqi_us! <= 50 ? '#4ade80'
+                              : aqi!.aqi_us! <= 100 ? '#facc15'
+                              : aqi!.aqi_us! <= 150 ? '#fb923c' : '#f87171',
+                          }} />
+                      </div>
+                    </>
+                  );
+                })()}
                 <p className="text-xs text-gray-600 mt-3 text-right">
                   Source: Open-Meteo AQ · Updated {fmtTime(aqi?.last_updated ?? '')}
                 </p>
